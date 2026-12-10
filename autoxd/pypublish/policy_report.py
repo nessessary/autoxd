@@ -16,7 +16,8 @@ def df_to_html_table(df: pd.DataFrame, color='white'):
     df = pd.DataFrame( [["1","2","img_path1", "img_path2"]] )
     df_to_html_table(df)
     """
-    assert(len(df) > 0)
+    if df is None or len(df) == 0:
+        return '<p>no data</p>'
     # 找到img字段 ， 不需要在一起
     df_img_col_indexs = []
     for i, v in enumerate(df.iloc[0]):

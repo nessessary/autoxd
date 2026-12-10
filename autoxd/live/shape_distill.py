@@ -22,7 +22,6 @@ import numpy as np
 import pandas as pd
 
 import matplotlib
-matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 from autoxd import agl, stock
@@ -291,8 +290,12 @@ def build_presence_dataset(samples):
 
 
 def train_presence(X, y, groups=None):
-    """训练"右端是否存在形态框"分类器, 触发阈值按yolo触发率标定"""
+    """训练"右端是否存在形态框"分类器
+    阈值用跨折(OOF)概率标定: 训练集自身概率被GBDT过拟合抬高,
+    在其上取分位数会得到偏低的阈值, 实盘会不停误报
+    """
     from sklearn.model_selection import cross_val_score, GroupKFold
+    from sklearn.model_selection import cross_val_predict
     try:
         from sklearn.ensemble import HistGradientBoostingClassifier as Cls
         kwargs = dict(max_iter=200, learning_rate=0.1, max_depth=3,
@@ -306,14 +309,20 @@ def train_presence(X, y, groups=None):
         cv = GroupKFold(n_splits=5)
         scores = cross_val_score(clf, X, y, cv=cv, groups=groups)
     else:
-        scores = cross_val_score(clf, X, y, cv=5)
+        cv = 5
+        scores = cross_val_score(clf, X, y, cv=cv)
     print('presence 5-fold accuracy: %.3f +- %.3f (pos_rate=%.3f)' % (
         scores.mean(), scores.std(), y.mean()))
+    # OOF概率: 每个样本由未见过它的折预测, 分布与实盘一致
+    oof = cross_val_predict(clf, X, y, cv=cv, groups=groups,
+                            method='predict_proba')[:, 1]
+    th = float(np.quantile(oof, 1 - y.mean()))
+    # 报告该阈值下的精确率, 误报率 = 1 - precision
+    fired = oof >= th
+    prec = y[fired].mean() if fired.any() else 0.
+    print('presence threshold(OOF): %.3f, oof trigger=%.3f, precision=%.3f' % (
+        th, fired.mean(), prec))
     clf.fit(X, y)
-    # 阈值取分位数, 使触发率与yolo的实际触发率一致
-    probs = clf.predict_proba(X)[:, 1]
-    th = float(np.quantile(probs, 1 - y.mean()))
-    print('presence threshold: %.3f' % th)
     with open(PRESENCE_MODEL_PATH, 'wb') as f:
         pickle.dump({'model': clf, 'threshold': th}, f)
     print('presence model saved:', PRESENCE_MODEL_PATH)
@@ -411,6 +420,8 @@ def predict(df):
             g_presence = pickle.load(f)
     if len(df) < SEG_LEN:
         return None
+    if df['c'].iloc[-1] == 0:   # 停牌/盘前无效数据, 与训练时的过滤一致
+        return None
     x = np.array([get_features(df[-SEG_LEN:])])
     if g_presence is not None:
         # yolo: 右端无框则不触发
@@ -422,5 +433,7 @@ def predict(df):
 
 
 if __name__ == '__main__':
+    # 训练脚本批量出图, 强制无界面后端; 模块导入时不劫持调用方的backend
+    matplotlib.use('Agg')
     codes = sys.argv[1:] or None
     train_all(codes)

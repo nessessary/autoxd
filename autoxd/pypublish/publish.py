@@ -6,7 +6,7 @@
 
 import numpy as np
 import pylab as pl
-import sys,os,codecs
+import sys,os,codecs,subprocess
 from autoxd import agl
 from autoxd.pypublish.policy_report import df_to_html_table
 
@@ -14,6 +14,26 @@ from autoxd.pypublish.policy_report import df_to_html_table
 在当前工作目录中生成一个html\name\name.html
 plot生成png，绑定到html中
 """
+
+def _open_html(fname):
+    """用系统默认浏览器打开生成的html, 返回是否成功"""
+    fname = os.path.abspath(fname)
+    try:
+        if sys.platform == 'win32':
+            # Windows下比os.system('start ...')更可靠, 且支持带空格的路径
+            os.startfile(fname)
+            return True
+        if sys.platform == 'darwin':
+            subprocess.Popen(['open', fname])
+            return True
+        subprocess.Popen(['xdg-open', fname])
+        return True
+    except Exception:
+        try:
+            import webbrowser
+            return webbrowser.open('file:///' + fname.replace('\\', '/'))
+        except Exception:
+            return False
 
 def publishinfo():
     return sys._getframe(2).f_code.co_filename, sys._getframe(2).f_code.co_name, sys._getframe(2).f_lineno
@@ -111,10 +131,8 @@ class Publish:
         
         #打开html
         if self.is_run_shell:
-            cmds = ['start', 'open', 'x-www-browser']
-            command = cmds[self.platform_id]
-            command += ' ' + fname
-            os.system(command)
+            if not _open_html(fname):
+                print('无法自动打开浏览器, 请手动打开: %s' % fname)
         
     
     def figure(self, num=None,  # autoincrement if None, else integer from 1-N

@@ -24,9 +24,9 @@ class StockMysql:
     cursor = ''
 
     #----------------------------------------------------------------------
-    def __init__(self):
+    def __init__(self, charset='gb2312'):
         """Constructor"""
-        self.conn = MySQLdb.connect(host='localhost', user='root', passwd='gochina', db='stock', charset='gb2312')
+        self.conn = MySQLdb.connect(host='localhost', user='root', passwd='gochina', db='stock', charset=charset)
         self.cursor = self.conn.cursor();	
 
     def getGupiao(self):
@@ -132,6 +132,7 @@ class StockMysql:
         self.cursor.execute(sql)
 
 import sys
+import threading
 
 def DeleteSomeCodes():
     """删除指数日线"""
@@ -154,22 +155,43 @@ def DeleteFenshi(day='2011-1-1'):
         db.ExecSql(sql)
         db.ExecSql('commit')
 
+def _check_ohlc(code, date, o, h, l, c):
+    """校验 OHLC 语义, 防止 high/open/low/close 写反。"""
+    try:
+        o, h, l, c = float(o), float(h), float(l), float(c)
+    except (TypeError, ValueError):
+        raise ValueError('invalid OHLC %s %s: %r' % (code, date, (o, h, l, c)))
+    eps = 1e-4
+    if h + eps < max(o, c, l) or l - eps > min(o, c, h):
+        raise ValueError(
+            'invalid OHLC %s %s: o=%s h=%s l=%s c=%s '
+            '(expect high>=max(o,c,l), low<=min(o,c,h))'
+            % (code, date, o, h, l, c))
+
+
 def getHisdat(code, start_day='', end_day=''):
-    """return: pandas.DateFrame"""
+    """return: pandas.DateFrame columns o,h,l,c,v"""
     con = MySQLdb.connect(host='localhost', user='root', passwd='gochina', db='stock', charset='gb2312')
-    sql = "select * from kline where stock_code='"+code+"'"
+    sql = ("select kline_time,kline_open,kline_high,kline_low,"
+           "kline_close,kline_volume from kline where stock_code='"+code+"'")
     if start_day !='' :
         sql += " and kline_time>='" + start_day + "'"
     if end_day !='' :
         sql += " and kline_time<='" + end_day + "'"
     d = pdsql.read_sql(sql, con)
-    d = np.array(d)
-    return pd.DataFrame(d[:,3:-1], index=pd.DatetimeIndex(d[:,2]), dtype=float, columns=list('ohlcv'))
+    if len(d) == 0:
+        return pd.DataFrame(columns=list('ohlcv'))
+    d.index = pd.DatetimeIndex(d.pop('kline_time'))
+    d = d.rename(columns={'kline_open': 'o', 'kline_high': 'h',
+                          'kline_low': 'l', 'kline_close': 'c',
+                          'kline_volume': 'v'})
+    return d[list('ohlcv')].astype(float).sort_index()
 
 def putHisdat(df):
     tbl_name = 'kline'
     df.to_sql(con=createStockDb().conn, name=tbl_name,if_exists='append', flavor='mysql')
 def putHisdatRow(code, date, o,h,l,c,v):
+    _check_ohlc(code, date, o, h, l, c)
     db = createStockDb()
     sql = "insert into kline (stock_code,kline_time,kline_open,kline_high,kline_low,kline_close,kline_volume) VALUES('%s','%s',%.2f,%.2f,%.2f,%.2f,%f)"%\
             (code, date, o, h, l, c, v)
@@ -178,6 +200,8 @@ def putHisdatRow(code, date, o,h,l,c,v):
 def putHisdatRows(rows):
     """批量插入kline, 一次commit
     rows: list of (code, date, o, h, l, c, v)"""
+    for r in rows:
+        _check_ohlc(r[0], r[1], r[2], r[3], r[4], r[5])
     db = createStockDb()
     sql = "insert into kline (stock_code,kline_time,kline_open,kline_high,kline_low,kline_close,kline_volume) VALUES(%s,%s,%s,%s,%s,%s,%s)"
     db.cursor.executemany(sql, rows)
@@ -190,19 +214,81 @@ def getLastHisdatDay(code):
     if row and row[0]:
         return str(row[0])
     return None
+_fund_cols = ('code', 'code_name', 'report_date', 'ranking', 'stock_symbol',
+              'stock_name', 'ratio', 'stock_num', 'market_value')
+
+def putFundRows(rows):
+    """批量写入fund表, 幂等(唯一键冲突时更新数值列), 一个事务提交
+    rows: list of dict/Series, 键见_fund_cols
+    return: 写入行数"""
+    rows = [r for r in rows if r is not None]
+    if not rows:
+        return 0
+    db = createFundDb()
+    sql = ("insert into fund (%s) values (%s) "
+           "on duplicate key update code_name=values(code_name), ratio=values(ratio), "
+           "stock_num=values(stock_num), market_value=values(market_value)"
+           % (','.join(_fund_cols), ','.join(['%s'] * len(_fund_cols))))
+    params = [tuple(r[c] for c in _fund_cols) for r in rows]
+    db.cursor.executemany(sql, params)
+    db.conn.commit()
+    return len(params)
+
 def putFundRow(row):
-    cols = 'code,code_name,report_date,ranking,stock_symbol,stock_name,ratio,stock_num,market_value'
-    rows = []
-    for col in cols.split(','):
-        rows.append(row[col])
-    db = createStockDb()
-    sql = "insert into fund (%s) VALUES('%s','%s','%s','%s','%s','%s','%s','%s','%s')"%\
-            tuple([cols]+rows)
-    db.ExecSql(sql)
-    db.ExecSql('commit')
+    """写入单行, 保留旧接口"""
+    return putFundRows([row])
+
+def createFundFetchLog():
+    """已处理状态表: (code, period) 唯一, status 1=有持仓 0=无持仓 -1=失败"""
+    db = createFundDb()
+    db.cursor.execute("""
+        create table if not exists fund_fetch_log (
+          code      varchar(20) not null,
+          period    date        not null,
+          status    tinyint     not null,
+          rows_cnt  int         not null default 0,
+          fetched_at datetime   not null,
+          primary key (code, period),
+          key idx_period_status (period, status)
+        ) engine=InnoDB default charset=utf8mb3""")
+    db.conn.commit()
+
+def getFetchedCodes(period):
+    """某个报告期已处理的code集合(失败的除外, 下次会重试)"""
+    db = createFundDb()
+    db.cursor.execute("select code from fund_fetch_log where period=%s and status>=0", (period,))
+    return set(row[0] for row in db.cursor.fetchall())
+
+def putFundFetchLog(code, period, status, rows_cnt=0):
+    db = createFundDb()
+    db.cursor.execute(
+        "insert into fund_fetch_log (code, period, status, rows_cnt, fetched_at) "
+        "values (%s,%s,%s,%s,now()) "
+        "on duplicate key update status=values(status), rows_cnt=values(rows_cnt), "
+        "fetched_at=values(fetched_at)",
+        (code, period, status, rows_cnt))
+    db.conn.commit()
+
+def putFundFetchLogs(codes, period, status, rows_cnt=0):
+    """批量导入已处理记录, 用于迁移"""
+    db = createFundDb()
+    sql = ("insert into fund_fetch_log (code, period, status, rows_cnt, fetched_at) "
+           "values (%s,%s,%s,%s,now()) "
+           "on duplicate key update status=values(status), rows_cnt=values(rows_cnt), "
+           "fetched_at=values(fetched_at)")
+    db.cursor.executemany(sql, [(c, period, status, rows_cnt) for c in codes])
+    db.conn.commit()
+    return len(codes)
+
+def getFundCodes():
+    """历史上出现过持仓记录的基金代码(用于区分'本来没持仓'和'抓取失败')"""
+    db = createFundDb()
+    db.cursor.execute("select distinct code from fund")
+    return set(row[0] for row in db.cursor.fetchall())
+
 def getFund():
     """return: df"""
-    con = MySQLdb.connect(host='localhost', user='root', passwd='gochina', db='stock', charset='gb2312')
+    con = MySQLdb.connect(host='localhost', user='root', passwd='gochina', db='stock', charset='utf8mb4')
     sql = "select * from fund"
     return pdsql.read_sql(sql, con)
 
@@ -228,11 +314,24 @@ def putFiveHisdatRow(code, date, o,h,l,c,v):
     db.ExecSql(sql)
     db.ExecSql('commit')
     
-db = 0
+_db_local = threading.local()
+
 def createStockDb():
-    global db
-    if db == 0:
+    """每个线程一个连接(MySQLdb连接不是线程安全的, 多线程共用会导致堆损坏)"""
+    db = getattr(_db_local, 'db', None)
+    if db is None:
         db = StockMysql()
+        _db_local.db = db
+    return db
+
+_fund_db_local = threading.local()
+
+def createFundDb():
+    """fund相关表用utf8mb4连接, 股票名里有gb2312之外的生僻字(如'碁'/'璟')"""
+    db = getattr(_fund_db_local, 'db', None)
+    if db is None:
+        db = StockMysql(charset='utf8mb4')
+        _fund_db_local.db = db
     return db
 
 def check_mysql():

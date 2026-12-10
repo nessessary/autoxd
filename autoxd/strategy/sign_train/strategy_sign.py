@@ -20,7 +20,7 @@ from autoxd.strategy.sign_train import signal_states as ss
 from autoxd.strategy.sign_train import signal_train as st
 
 MARKS = {
-    'sign1': ('^', 'darkorange', 'sign1(跌2.5%+开口大+中下位+发散)', True),
+    'sign1': ('^', 'darkorange', 'sign1(跌2.5%+破下轨+中下位+发散)', True),
     'sign2': ('^', 'red', 'sign2(走平+近中轨)=信号', True),
 }
 
@@ -78,15 +78,24 @@ def date_ticks(ax, df, n=8):
 def backtest_one(code, pl, df=None, df_day=None, n_show=1500):
     """一只股票的回测+出图, return: 事件列表[(time, name, price)]"""
     import matplotlib.pyplot as plt
+    import time as _time
+    _t0 = _time.time()
     if df is None:
         df, df_day = load_data(code, '', '')
     df = df[df['c'] > 0]
     df = df[df.index.notna()]
+    # 只算显示窗口+预热的数据(全历史逐bar特征要几分钟; 日K特征来自df_day不受影响)
+    if n_show is not None and len(df) > n_show + 300:
+        df = df.iloc[-(n_show + 300):]
+    print('  [%s] samples on %d five bars...' % (
+        code, len(df)), file=sys.stderr, flush=True)
     ts, X, y, ret = ss.make_state_samples(code, df, df_day=df_day)
     if len(X) == 0:
-        print('%s: no samples' % code)
+        print('%s: no samples' % code, file=sys.stderr, flush=True)
         return []
     ts = pd.DatetimeIndex(ts)
+    print('  [%s] %d samples, %.1fs' % (
+        code, len(ts), _time.time() - _t0), file=sys.stderr, flush=True)
     show_ts = ts[-n_show:]
     fires = y[-n_show:] == 1
 
@@ -264,13 +273,25 @@ def draw_event(pl, code, df, t, name, show_ts, fires):
 
 
 def Run(codes, start_day='', end_day='', n_show=1500):
-    """自跑回测循环, pypublish发布html报告"""
+    """自跑回测循环, pypublish发布html报告
+    注意: Publish会把stdout重定向到html/log*.txt, 进度走stderr"""
+    import time as _time
     from autoxd.pypublish import publish
+    t0 = _time.time()
+    print('sign backtest: %s %s~%s (进度见本行下方, 报告完成会自动开浏览器)'
+          % (codes, start_day or '全历史', end_day or '今'),
+          file=sys.stderr, flush=True)
     pl = publish.Publish(explicit=True)
     all_events = []
     for code in codes:
-        print('backtest %s %s' % (code, stock.GetCodeName(code)))
-        events = backtest_one(code, pl, n_show=n_show)
+        print('backtest %s %s' % (code, stock.GetCodeName(code)),
+              file=sys.stderr, flush=True)
+        if start_day or end_day:
+            df, df_day = load_data(code, start_day, end_day)
+            events = backtest_one(code, pl, df=df, df_day=df_day,
+                                  n_show=n_show)
+        else:
+            events = backtest_one(code, pl, n_show=n_show)
         all_events.extend([(code,) + e for e in events])
     # 事件表
     html_rows = ''.join(
@@ -279,7 +300,8 @@ def Run(codes, start_day='', end_day='', n_show=1500):
     pl.insertHtml('<table border="1" cellpadding="3" cellspacing="0">'
                   '<tr><th>code</th><th>time</th><th>sign</th>'
                   '<th>price</th></tr>%s</table>' % html_rows)
-    print('total events: %d' % len(all_events))
+    print('total events: %d, elapsed %.1fs, publishing...' % (
+        len(all_events), _time.time() - t0), file=sys.stderr, flush=True)
     pl.publish()
     return all_events
 

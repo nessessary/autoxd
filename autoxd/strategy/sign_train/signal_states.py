@@ -25,7 +25,7 @@ MODEL_PATH = os.path.join(g_here, 'signal_states.pkl')
 
 # ---- 规则阈值(可调) ----
 DROP_MIN = 0.025     # sign1: 当日自高点下跌至少2.5%
-BOLL_W_MIN = 0.06    # sign1: boll开口大, 带宽(上轨-下轨)/中轨至少6%
+PIERCE_TH = 0.0      # sign1: 当日价格曾跌破下轨(bp日内最低<0, 深坑判据)
 SIGN1_LO = 0.25      # sign1: bp下限=下轨与中轨距离的一半
 SIGN1_HI = 0.50      # sign1: bp上限(中轨)
 SIGN2_LO = 0.35      # sign2: bp下限(接近中轨)
@@ -33,8 +33,8 @@ FLAT_WIN = 10        # sign2: close在水平范围内维持的根数
 FLAT_RANGE = 0.012   # sign2: 水平范围宽度(近FLAT_WIN根max-min)/均价
                      # (高波动股日振幅5%+, 50分钟横盘1.2%已算水平)
 MID_FLAT = 0.0002    # sign2: 中轨走平或轻微向下(斜率<=此值; 正斜率=涨过一波, 排除)
-LOWER_STEEP = 0.002  # sign1: 下轨陡峭下探(20根斜率<=-此值, 即20根内下轨
-                     #       下降4%, 约45度; -0.003~-0.007为12-02实测陡跌段)
+LOWER_STEEP = 0.0015  # sign1: 下轨陡峭下探(20根斜率<=-此值; -0.003~-0.007
+                      #       为12-02/3-16实测陡跌段, 阴跌段约-0.001)
 MID_DOWN = 0.0       # sign1: 中轨向下(20根斜率<=0)
 
 STATE_NAMES = ['sign1', 'sign2']
@@ -64,6 +64,8 @@ def make_state_label_fn():
                 a['middle'], 20) <= MID_DOWN
             cache['mid_slope'] = st.rolling_slope(a['middle'], 20)
             cache['day'] = day
+            # 当日破下轨深度(日内bp最小值, cummin到当根为止)
+            cache['pierced'] = pd.Series(bp).groupby(day).cummin().values                 < PIERCE_TH
             # 走平: 近FLAT_WIN根close在一个水平范围内(max-min)/均价<=FLAT_RANGE
             cs = pd.Series(a['c'])
             hi = cs.rolling(FLAT_WIN).max()
@@ -80,7 +82,7 @@ def make_state_label_fn():
         if 'sign1_before' not in cache:
             # 数组形式预计算sign1, 再派生日内状态机的记忆
             s1_arr = (drop >= DROP_MIN) \
-                & (a['boll_w'] >= BOLL_W_MIN) \
+                & cache['pierced'] \
                 & (a['band_pos'] >= SIGN1_LO) & (a['band_pos'] < SIGN1_HI) \
                 & cache['diverging'] & cache['lower_down'] & cache['mid_down']
             day = cache['day']
@@ -98,7 +100,7 @@ def make_state_label_fn():
         # sign1(当根展示): 当日大跌 + 开口大 + close走回下轨与中轨之间
         #        (至少半程) + 带发散 + 下轨向下 (无走平要求——此时close还在动)
         sign1 = (drop[t] >= DROP_MIN) \
-            & (a['boll_w'][t] >= BOLL_W_MIN) \
+            & cache['pierced'][t] \
             & (bp >= SIGN1_LO) & (bp < SIGN1_HI) \
             & cache['diverging'][t] & cache['lower_down'][t] \
             & cache['mid_down'][t]

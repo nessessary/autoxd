@@ -65,6 +65,8 @@ class LiveHq(object):
             self.speaker = client.Dispatch('SAPI.SPVOICE')
         self.codes = get_custom_codes()
         self.dict_speaked = {}# code, price
+        self.dict_shape = {}# code, (上次播报方向, 连续静默轮数)
+        self.REARM_POLLS = 10 # 同方向形态消失满该轮数(约10分钟)才允许再报
         
         self.d = {} # hisdat day kline
         for code in self.codes:
@@ -107,12 +109,19 @@ class LiveHq(object):
                 msg = f"{close}"
                 self.dict_speaked[code] = close
 
-            # hard_recog check ... (与yolo识别一致: 检测到右端形态才播报)
+            # hard_recog check ... 形态出现/方向翻转时播报一次, 持续期间静默;
+            # 同方向需消失满REARM_POLLS分钟才允许再次播报(防止阈值边缘闪烁刷屏)
             if g_mode in ('shape', 'all') and g_have_distill:
                 r = shape_distill.predict(df)
-                if r is not None:
-                    msg = f"{name} {close:.2f}"
-                    self.dict_speaked[code] = close
+                cur = r[0] if r is not None else None
+                last, silent = self.dict_shape.get(code, (None, 999))
+                if cur is None:
+                    self.dict_shape[code] = (last, silent + 1)
+                else:
+                    if cur != last or silent >= self.REARM_POLLS:
+                        msg = 'detected %s %.2f' % (cur, close)
+                        self.dict_speaked[code] = close
+                    self.dict_shape[code] = (cur, 0)
             elif g_mode in ('shape', 'all') and g_have_detect:
                 
                 # shape recognize
@@ -151,8 +160,17 @@ class LiveHq(object):
     def hq_loop(self):
         codes = self.codes
         count = 100
-        # get hq
-        while stock.is_livetime(): 
+        b_lunch_printed = False
+        # 15:00收盘才结束; 午间休市只是暂停轮询, 下午开盘继续
+        while stock.is_trade_session():
+            if not stock.is_livetime():
+                if not b_lunch_printed:
+                    print('%s 午间休市, 等待下午开盘' % (
+                        time.strftime('%H:%M:%S')))
+                    b_lunch_printed = True
+                time.sleep(60)
+                continue
+            b_lunch_printed = False
             for code in codes:
                 try:
                     df = tdx.getFive(code, count)

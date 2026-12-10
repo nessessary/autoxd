@@ -138,15 +138,31 @@ def getFiveFromRedis(code):
     key = code + '_five_kline'
     return myredis.get_obj(key)
 
+def _curTimeStruct():
+    """return: time.struct_time 当前时间"""
+    return time.strptime(agl.getCurTime(), '%Y-%m-%d %H:%M:%S')
+
+def is_trade_session():
+    """当天交易时段(9:15-15:00, 含午间休市)是否还没结束
+    循环用它判断是否继续运行: 午休只是暂停拉行情, 15:00收盘才算结束
+    return: bool"""
+    start = time.strptime(agl.CurDay() + ' 9:15:00', '%Y-%m-%d %H:%M:%S')
+    end = time.strptime(agl.CurDay() + ' 15:00:00', '%Y-%m-%d %H:%M:%S')
+    c = _curTimeStruct()
+    return c > start and c < end
+
+def is_lunch_break():
+    """当前是否处于午间休市(11:30-13:00)
+    return: bool"""
+    lunch_start = time.strptime(agl.CurDay() + ' 11:30:00', '%Y-%m-%d %H:%M:%S')
+    lunch_end = time.strptime(agl.CurDay() + ' 13:00:00', '%Y-%m-%d %H:%M:%S')
+    c = _curTimeStruct()
+    return c >= lunch_start and c <= lunch_end
+
 def is_livetime():
-    c = agl.getCurTime()
-    start = agl.CurDay() + ' 9:15:00'
-    end = agl.CurDay() +' 15:00:00'
-    c = time.strptime(c, '%Y-%m-%d %H:%M:%S')
-    end = time.strptime(end, '%Y-%m-%d %H:%M:%S')
-    start = time.strptime(start, '%Y-%m-%d %H:%M:%S')
-    r = c < end and c > start
-    return r
+    """当前是否可以拉实时行情: 在交易时段内且不在午休
+    return: bool"""
+    return is_trade_session() and not is_lunch_break()
     
 class FenshiCodeCache:
     """用redis作为分时的cache"""
