@@ -10,11 +10,7 @@ from autoxd import myredis, agl, help, stock, backtest_policy, ui,account as ac,
 import pandas as pd
 import numpy as np
 import talib
-import pylab as pl
-from autoxd.live import get_detect_result
-import os, cv2
-from autoxd.mach_recog import detect_label
-from autoxd.agl import LOG
+from autoxd.live import shape_distill
 
 class StrategyRecog(Strategy_Boll_Pre):
 
@@ -74,37 +70,15 @@ class StrategyRecog(Strategy_Boll_Pre):
         yin_kui = account_mgr.yin_kui()		    #盈亏成本
         canwei = account_mgr.getCurCanWei()
 
-        # save boll to img
-        df = df_five_hisdat
+        # 形态识别: 用 shape_distill(数值特征+GBDT)替代旧的 YOLO/TensorRT 图片识别
+        # 与旧语义保持一致: down(下跌形态) -> 买, up(上涨形态) -> 卖
         trade_sign = 0
-        if len(df) > 100:
-            pl.figure()
-            save_path = 'html'
-            i = index
-            get_detect_result.drawBoll(pl, get_detect_result.filter_close(df['h'].values[-100:], df['l'].values[-100:], middle[-100:]),\
-                        upper[-100:], middle[-100:], lower[-100:])
-            fname = os.path.join(save_path, "a%d.png" % (i))
-            img = get_detect_result.fig_to_numpy()
-            #pl.savefig(fname)
-            pl.close()
-            img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
-            #cv2.imwrite('html/a3.png', img)
-            #fname = os.path.abspath(fname)
-            #img = cv2.imread(fname)
-            #LOG((i, self.getCurTime()))
-            trade_sign = detect_label.get_Label(img)
-            if trade_sign == 'u1':
-                trade_sign = -1
-            if trade_sign == 'd1':
-                trade_sign = 1
-            if trade_sign is None:
-                trade_sign = 0
-            #else:
-                #cv2.imshow('image', img)
-                #cv2.waitKey(0)
-            
-            
-        #信号判断, recog boll img
+        try:
+            r = shape_distill.predict(df_five_hisdat)
+        except Exception:
+            r = None
+        if r is not None:
+            trade_sign = 1 if r[0] == 'down' else -1
         num = 0
         trade_price_pre = account_mgr.last_chengjiao_price()
         if trade_sign > 0:
