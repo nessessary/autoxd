@@ -45,7 +45,7 @@ class Strategy:
     def _getAccount(self):
         if self.is_backtesting:
             return self.data.account	#LocalAccount
-        return tc.TcAccount(self.data)  
+        raise NotImplementedError('实盘交易账户模块 autoxd.tc 不存在, 只支持回测')
     def get(self) -> live_policy.Live:
         return self.data
     def _log(self, s):

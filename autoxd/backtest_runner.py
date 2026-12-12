@@ -22,11 +22,12 @@ class BackTestPolicy:
         tick_mode = 0           #每个tick都处理
         hisdat_mode = 1         #只处理日线，close
         hisdat_five_mode = 2    #用&来判断
-    def __init__(self, mode=0):
+    def __init__(self, mode=0, warmup_days=100):
         global _ISRUNING
         _ISRUNING = True
         self.policys = []
         self.mode = mode    #回测模式
+        self.warmup_days = warmup_days  #开始日之前加载的日线自然日数
         self.panel_fiveminHisdat = None
     def Regist(self, policy):
         """添加策略"""
@@ -34,7 +35,7 @@ class BackTestPolicy:
     def initData(self,start_day, end_day):
         #数据初始化, 生成数据面板
         days = (start_day, end_day)
-        hisdat_start_day = help.MyDate.s_Dec(start_day, -100)
+        hisdat_start_day = help.MyDate.s_Dec(start_day, -self.warmup_days)
         self.panel_hisdat = stock.DataSources.getHisdatPanl(self.codes, 
                                                             (hisdat_start_day, end_day))
 
@@ -130,11 +131,14 @@ class BackTestPolicy:
                         strategy.Run()
                 if self.mode&self.enum.hisdat_mode == self.enum.hisdat_mode:
                     if self.mode & self.enum.hisdat_five_mode == self.enum.hisdat_five_mode:
-                        #按5分钟遍历
-                        for t in  list(range(575, 695, 5)) +  list(range(780, 905, 5)):
+                        #按5分钟遍历, 下午第一根为13:05
+                        for t in  list(range(575, 695, 5)) +  list(range(785, 905, 5)):
                             strategy.data.set_code(code, day, t)
                             strategy.Run()
                     else:
+                        #次日开盘成交模式: 先在开盘时执行昨天的委托
+                        strategy.data.set_code(code, day, 570)
+                        strategy._getAccount().ProcessPending()
                         strategy.data.set_code(code, day, 900-1)
                         strategy.Run()
     def _TravlDay(self, start_day, end_day):

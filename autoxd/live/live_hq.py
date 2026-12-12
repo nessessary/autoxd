@@ -109,7 +109,7 @@ class LiveHq(object):
                 msg = f"{close}"
                 self.dict_speaked[code] = close
 
-            # hard_recog check ... 形态出现/方向翻转时播报一次, 持续期间静默;
+            # 形态识别检查 ... 形态出现/方向翻转时播报一次, 持续期间静默;
             # 同方向需消失满REARM_POLLS分钟才允许再次播报(防止阈值边缘闪烁刷屏)
             if g_mode in ('shape', 'all') and g_have_distill:
                 r = shape_distill.predict(df)

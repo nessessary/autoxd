@@ -186,7 +186,7 @@ class Strategy_Boll_Pre(boll_fencang.BollFenCangKline):
     def _getAccount(self):
         if self.is_backtesting:
             return self.data.account	#LocalAccount
-        return tc.TcAccount(self.data)  
+        raise NotImplementedError('实盘交易账户模块 autoxd.tc 不存在, 只支持回测')
     def _compensate(self, num, bSell, code):
         """回归初始仓位, 补偿损失的仓位, 在大涨或大跌时调用
         return: int 新的交易数量"""

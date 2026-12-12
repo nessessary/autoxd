@@ -46,9 +46,38 @@ def ShouShu(num):
     """"""
     num = int(num /100.0 )*100
     return num
+class FeeModel:
+    """A股交易费用, 按成交金额计
+    commission: 佣金率(双向), min_commission: 单笔最低佣金(元)
+    stamp: 印花税率(仅卖出), transfer: 过户费率(双向)"""
+    def __init__(self, commission=0.00025, min_commission=5.0, stamp=0.0005, transfer=0.00001):
+        self.commission = commission
+        self.min_commission = min_commission
+        self.stamp = stamp
+        self.transfer = transfer
+    def calc(self, bSell, amount):
+        """return: float 本笔费用(元)"""
+        if amount <= 0:
+            return 0.0
+        fee = max(amount * self.commission, self.min_commission) + amount * self.transfer
+        if bSell:
+            fee += amount * self.stamp
+        return fee
+    def rate(self):
+        """单边费率上限(不含最低佣金), 用于估算可买数量"""
+        return self.commission + self.transfer + self.stamp
+
+g_fee = FeeModel()
+def set_fee(**kwargs):
+    """修改费用参数, 如恢复旧版统一费率: set_fee(commission=0.0016, min_commission=0, stamp=0, transfer=0)"""
+    for k, v in kwargs.items():
+        assert hasattr(g_fee, k), k
+        setattr(g_fee, k, v)
+def calc_fee(bSell, amount):
+    return g_fee.calc(bSell, amount)
 def sxf():
-    """手续费, 万3的一般推算, 双向收取"""
-    return 0.0016
+    """单边费率估算, 用于计算可买数量; 实际扣费见 calc_fee"""
+    return g_fee.rate()
 #状态说明，包含 已成，已撤， 未成
 class LocalAcount(AccountDelegate):
     """本地账户， 支持T+1, 无持续化"""
@@ -70,6 +99,10 @@ class LocalAcount(AccountDelegate):
         self.df_zhijing = pd.DataFrame(np.array([money,money,0,money,0])).T
         self.df_zhijing.columns = self.zhijing_columns.split('|')
         self.df_zhijing.index = pd.DatetimeIndex([date])
+        self.check_fill = True      #回测时检查价格是否在bar范围内及涨跌停
+        self.fill_mode = 'close'    #close 当根成交 | next_open 次日开盘成交
+        self.pending = []           #next_open 模式的待成交委托 [(bSell, code, num)]
+        self.n_reject = 0           #未成交的委托数
     def getInitMoney(self):
         return self.init_money
     def _T1(self, date):
@@ -105,37 +138,36 @@ class LocalAcount(AccountDelegate):
         row['状态说明'] = '已成'
         self.df_ChengJiao.loc[len(self.df_ChengJiao)] = row
         self.df_ChengJiao.index = pd.DatetimeIndex(list(self.df_ChengJiao.index[:-1])+[date])
-    def _updateStockChengBen(self, code, price, num, bSell,index):
-        """更新买入成本"""
-        #更新平均成本
+    def _updateStockChengBen(self, code, price, num, bSell, index, fee):
+        """更新买入均价和参考成本价, 在更新库存数量/买入数量之前调用
+        买入均价: 所有买入的加权均价
+        参考成本价: 摊薄成本, 买入金额(含手续费)累加, 卖出收入(扣手续费)冲减"""
         org_num = int(self.df_stock.iloc[index]['库存数量'])
-        buy_num = int(self.df_stock.iloc[index]['买入均价'])
+        buy_num = int(self.df_stock.iloc[index]['买入数量'])
         buy_avg_price = float(self.df_stock.iloc[index]['买入均价'])
-        num *= bSell and -1 or 1
+        org_cost = float(self.df_stock.iloc[index]['参考成本价'])
         if int(bSell) == 0:
-            new_price = (buy_num*buy_avg_price+price*num)/(buy_num+num)
-            self.df_stock['买入均价'][self.df_stock['证券代码'] == code] = new_price
-        #需要加上手续费作为成本
-        if org_num+num > 0:
-            new_price = (org_num*buy_avg_price+price*num + price*abs(num)*sxf())/(org_num+num)
-            yinkui_ratio = float('%.2f'%((price - new_price)/new_price*100))
+            self.df_stock.at[index, '买入均价'] = (buy_num*buy_avg_price+price*num)/(buy_num+num)
+            total = org_num*org_cost + price*num + fee
+            new_num = org_num + num
         else:
-            new_price = 0
-            yinkui_ratio = 0
+            total = org_num*org_cost - (price*num - fee)
+            new_num = org_num - num
+        new_price = total/new_num if new_num > 0 else 0
+        yinkui_ratio = float('%.2f'%((price - new_price)/new_price*100)) if new_price > 0 else 0
         self.df_stock.at[index, '参考成本价'] = new_price
         self.df_stock.at[index, '参考盈亏成本价'] = new_price
         self.df_stock.at[index, '盈亏比例(%)'] = yinkui_ratio
         self.df_stock.at[index, '当前价'] = price
-    def _insertZhiJing(self,code, price, num, bSell, date):
+    def _insertZhiJing(self,code, price, num, bSell, date, fee):
         """添加资金记录, 余额|可用|参考市值|资产|盈亏
         余额|盈亏 暂时没有使用
         """
         m = price*num
         if bSell:
-            self.money += m*(1-sxf())
+            self.money += m - fee
         else:
-            self.money -= m*sxf()
-            self.money -= m
+            self.money -= m + fee
         row = self.df_zhijing.iloc[-1].tolist()
         row[1] = self.money
         #市值
@@ -148,11 +180,13 @@ class LocalAcount(AccountDelegate):
     def _buy(self, code, price, num, date):
         self._T1(date)
 
-        money = price * num
-        if self.money < money:
-            num = ShouShu(self.money / price)
-        if num == 0:
-            return 
+        #资金不足时按可用资金(含手续费)减少买入数量
+        num = min(num, ShouShu(self.money / price))
+        while num > 0 and price*num + calc_fee(0, price*num) > self.money:
+            num -= 100
+        if num <= 0:
+            return
+        fee = calc_fee(0, price*num)
         bSell = 0    
         self._insertChengJiaoRecorde(code, price, num, date, 0)
         #加入股票列表
@@ -164,21 +198,23 @@ class LocalAcount(AccountDelegate):
             row[col] = num
         row['可卖数量'] = 0
         row['买入数量'] = num
-        for col in '买入均价|当前价|参考成本价|参考盈亏成本价'.split('|'):
+        for col in '买入均价|当前价'.split('|'):
             row[col] = price
+        for col in '参考成本价|参考盈亏成本价'.split('|'):
+            row[col] = (price*num + fee)/num
         row['盈亏比例(%)'] = 0
         if (self.df_stock['证券代码'] == code).any():
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")	
                 index = self.df_stock[self.df_stock['证券代码'] == code].index[0]
-                self._updateStockChengBen(code, price, num, bSell, index)
+                self._updateStockChengBen(code, price, num, bSell, index, fee)
                 #更新股票列表
                 self.df_stock.at[index, '库存数量'] = self.df_stock.iloc[index]['库存数量'] + num
                 self.df_stock.at[index, '买入数量'] = self.df_stock.iloc[index]['买入数量'] + num
         else:
             #第一次买入
             self.df_stock.loc[len(self.df_stock)] = row
-        self._insertZhiJing(code, price, num, bSell, date)
+        self._insertZhiJing(code, price, num, bSell, date, fee)
     def _sell(self, code, price, num, date):
         self._T1(date)
 
@@ -189,18 +225,19 @@ class LocalAcount(AccountDelegate):
             num = min(num, can_sell_num)
             if num <= 0:
                 return
+            fee = calc_fee(1, price*num)
             self._insertChengJiaoRecorde(code, price, num, date, 1)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")	
                 index = self.df_stock[self.df_stock['证券代码'] == code].index[0]
-                self._updateStockChengBen(code, price, num, bSell,index)
+                self._updateStockChengBen(code, price, num, bSell, index, fee)
                 #更新数量
                 self.df_stock.at[index, '可卖数量'] = self.df_stock.iloc[index]['可卖数量'] - num
                 self.df_stock.at[index, '库存数量'] = self.df_stock.iloc[index]['库存数量'] - num
-                self._insertZhiJing(code, price, num, bSell, date)
+                self._insertZhiJing(code, price, num, bSell, date, fee)
                 #如果卖空了，删除记录
                 if int(self.df_stock['库存数量'][self.df_stock['证券代码'] == code]) == 0:
-                    self.df_stock = self.df_stock[self.df_stock['证券代码'] != code]
+                    self.df_stock = self.df_stock[self.df_stock['证券代码'] != code].reset_index(drop=True)
 
     def Order(self, bSell, code, price, num):
         """委托, 本地账户假定所有的委托都会成交
@@ -210,11 +247,33 @@ class LocalAcount(AccountDelegate):
         sId=''
         if num == 0 :
             return sId
+        if self.fill_mode == 'next_open':
+            self.pending.append((bSell, code, num))
+            return sId
+        if self.check_fill and hasattr(self.backtester, 'can_fill') and \
+                not self.backtester.can_fill(code, bSell, price):
+            self.n_reject += 1
+            return sId
         date = self.backtester.getCurTickTime()
         if bSell:
             return self._sell(code, price, num, date)
         else:
             return self._buy(code, price, num,date)
+    def ProcessPending(self):
+        """next_open 模式: 在开盘时按开盘价执行上一交易日的委托, 不能成交的作废(当日有效)"""
+        if not self.pending or not hasattr(self.backtester, 'get_open'):
+            return
+        pending, self.pending = self.pending, []
+        date = self.backtester.getCurTickTime()
+        for bSell, code, num in pending:
+            price = self.backtester.get_open(code)
+            if not np.isfinite(price) or (self.check_fill and not self.backtester.can_fill(code, bSell, price)):
+                self.n_reject += 1
+                continue
+            if bSell:
+                self._sell(code, price, num, date)
+            else:
+                self._buy(code, price, num, date)
     def StockList(self):
         """return : df 证券代码|证券名称|证券数量|库存数量|可卖数量|买入数量|参考成本价|买入均价|参考盈亏成本价|当前价|最新市值|参考浮动盈亏|盈亏比例(%)|在途买入|在途卖出|股东代码"""
         return self.df_stock
@@ -280,7 +339,7 @@ class LocalAcount(AccountDelegate):
         all=>显示全部	
         win=>显示一部分, 也就是切割数据，保留后面的一部分
         """
-        import ui
+        from autoxd import ui
         df = df_five_hisdat
         df_trade = self.ChengJiao()
         if ShowStyle == "win":
@@ -392,7 +451,7 @@ class AccountMgr(object):
 class mytest(unittest.TestCase):
     def test_simple(self):
         """T+1测试"""
-        import agl
+        from autoxd import agl
         print(agl.getFunctionName())
         account = LocalAcount(BackTesting())
         code = '300033'
@@ -408,7 +467,7 @@ class mytest(unittest.TestCase):
         account.Report('2016-5-12', 80)
         print(account.ZhiJing())
     def _test_buy_avg_price(self):
-        from pypublish import publish
+        from autoxd.pypublish import publish
         pl = publish.Publish()
         #import os, psutil
         #print psutil.Process(os.getpid()).cmdline()
@@ -452,6 +511,72 @@ class mytest(unittest.TestCase):
         account.Order(0, code,4, 1000)
         print(account.StockList())
         print(account.WeiTuoList())
+    def test_buy_avg_price(self):
+        """买入均价 = 所有买入的加权均价"""
+        account = LocalAcount(BackTesting())
+        code = '300033'
+        account._buy(code, 10.0, 1000, '2026-1-5 10:00:00')
+        account._buy(code, 20.0, 1000, '2026-1-6 10:00:00')
+        mgr = AccountMgr(account, 20.0, code)
+        self.assertAlmostEqual(mgr.get_BuyAvgPrice(), 15.0)
+        # 参考成本价含买入手续费
+        cost = (10000 + calc_fee(0, 10000) + 20000 + calc_fee(0, 20000)) / 2000
+        self.assertAlmostEqual(float(account.StockList().iloc[0]['参考成本价']), cost)
+    def test_chengben_after_sell(self):
+        """参考成本价为摊薄成本: 卖出收入(扣手续费)冲减成本, 再买入时在此基础上累加"""
+        account = LocalAcount(BackTesting())
+        code = '300033'
+        account._buy(code, 10.0, 1000, '2026-1-5 10:00:00')
+        cost = (10000 + calc_fee(0, 10000)) / 1000
+        self.assertAlmostEqual(float(account.StockList().iloc[0]['参考成本价']), cost)
+        account._sell(code, 12.0, 500, '2026-1-6 10:00:00')
+        cost = (1000 * cost - (6000 - calc_fee(1, 6000))) / 500
+        self.assertAlmostEqual(float(account.StockList().iloc[0]['参考成本价']), cost)
+        account._buy(code, 10.0, 500, '2026-1-7 10:00:00')
+        cost = (500 * cost + 5000 + calc_fee(0, 5000)) / 1000
+        self.assertAlmostEqual(float(account.StockList().iloc[0]['参考成本价']), cost)
+        self.assertAlmostEqual(AccountMgr(account, 10.0, code).get_BuyAvgPrice(), 10.0)
+    def test_multi_stock(self):
+        """多只股票: 清仓一只后再买入, 其它持仓不受影响, T+1对每只都生效"""
+        account = LocalAcount(BackTesting())
+        account._buy('000001', 10.0, 1000, '2026-1-5 10:00:00')
+        account._buy('000002', 20.0, 2000, '2026-1-5 10:01:00')
+        account._sell('000001', 11.0, 1000, '2026-1-6 10:00:00')
+        account._buy('000003', 30.0, 500, '2026-1-6 10:01:00')
+        account._buy('000002', 22.0, 1000, '2026-1-6 10:02:00')
+        df = account.StockList().set_index('证券代码')
+        self.assertEqual(sorted(df.index), ['000002', '000003'])
+        self.assertEqual(int(df.loc['000002', '库存数量']), 3000)
+        self.assertEqual(int(df.loc['000002', '可卖数量']), 2000)
+        self.assertEqual(int(df.loc['000003', '库存数量']), 500)
+        self.assertEqual(int(df.loc['000003', '可卖数量']), 0)
+        self.assertAlmostEqual(float(df.loc['000002', '买入均价']), (20.0 * 2000 + 22.0 * 1000) / 3000)
+        account._T1('2026-1-7 9:30:00')
+        mgr = lambda code: AccountMgr(account, 0, code)
+        self.assertEqual(mgr('000002').getCanSellNum(), 3000)
+        self.assertEqual(mgr('000003').getCanSellNum(), 500)
+        account._sell('000002', 25.0, 3000, '2026-1-7 10:00:00')
+        self.assertEqual(mgr('000002').getCurCanWei(), 0)
+        self.assertEqual(mgr('000003').getCurCanWei(), 500)
+    def test_fee(self):
+        """默认费用: 佣金万2.5最低5元, 过户费十万分之1, 卖出印花税万5"""
+        self.assertAlmostEqual(calc_fee(0, 10000), 5.0 + 0.1)
+        self.assertAlmostEqual(calc_fee(0, 100000), 25.0 + 1.0)
+        self.assertAlmostEqual(calc_fee(1, 100000), 25.0 + 1.0 + 50.0)
+        account = LocalAcount(BackTesting(), money=100000)
+        account._buy('300033', 10.0, 1000, '2026-1-5 10:00:00')
+        account._sell('300033', 11.0, 1000, '2026-1-6 10:00:00')
+        money = 100000 - 10000 - calc_fee(0, 10000) + 11000 - calc_fee(1, 11000)
+        self.assertAlmostEqual(AccountMgr(account, 11.0, '300033').can_use_money(), money)
+    def test_full_buy_no_negative_cash(self):
+        """全仓买入: 买入数量扣除手续费后可用资金不能为负"""
+        for price in (10.0, 9.99, 3.21, 187.3):
+            account = LocalAcount(BackTesting(), money=100000)
+            account.Order(0, '300033', price, ShouShu(100000 / price))
+            mgr = AccountMgr(account, price, '300033')
+            self.assertGreaterEqual(mgr.can_use_money(), 0)
+            self.assertGreater(mgr.getCurCanWei(), 0)
+            self.assertLess(mgr.can_use_money(), price * 100 + calc_fee(0, price * 100))
     def test_chengben(self):
         ac = LocalAcount(BackTesting())
         code = '300033'

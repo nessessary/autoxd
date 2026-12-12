@@ -391,11 +391,6 @@ def Print(a1, a2='', a3='', a4='', a5='', a6='', a7=''):
     s = ''
     for val in vals:
         if val != '':
-            if isinstance(val, str):
-                val = val.decode('utf-8')
-            if isinstance(val, unicode):
-                val = val.encode('gb2312')
-                #val = val.decode("utf-8")
             if isinstance(val, float):
                 val = round(val, 4)
             s += str(val)
@@ -418,30 +413,28 @@ def WriteFile(fname, content):
     f.close()
 def ConvertFileGbkToUtf8(fname):
     """把文件转换成utf8"""
-    s = ReadFile(fname)
-    s = s.decode('gbk')
-    s = s.encode('utf8')
-    WriteFile(fname, s)
+    with open(fname, 'r', encoding='gbk') as f:
+        s = f.read()
+    with open(fname, 'w', encoding='utf8') as f:
+        f.write(s)
 def convert(s):
-    """return: utf8"""
-    if not isinstance(s, unicode):
+    """return: str"""
+    if isinstance(s, bytes):
         return s.decode('utf8')
     return s
 def utf8_to_ascii(s):
-    """return: str 中文utf转ascii"""
-    return s.decode('utf8').encode('gb2312')
+    """return: str (py3 的 str 已是unicode, 不需要转换)"""
+    return convert(s)
 def unicode_to_utf8(s):
-    if isinstance(s, unicode):
-        return s.encode('utf8')
-    return s
+    return convert(s)
 def utf8_to_unicode(s):
-    return s.decode('utf8')
+    return convert(s)
 def convert_html(html):
     """html下载的文本中含有gb2312的中文编码， 英文是ascii， 如果先行过滤的话，soup转换为unicode后
     find函数发现不了元素， 因此只能后期再过滤
     return: utf8"""
     #html = 'sdfs\xa8\x8bdfasf\xc2\xb3\xb7\xe1\xbb\xb7\xb1\xa3'
-    assert(isinstance(html, unicode))
+    assert(isinstance(html, str))
     cur = ''
     html2 = ''
     for i,c in enumerate(html):
@@ -905,7 +898,7 @@ def IsRunAtCmd():
 def is_utf8(s):
     return charade.detect(s)['encoding'] == 'utf-8'
 def is_unicode(s):
-    return isinstance(s, unicode)
+    return isinstance(s, str)
 def is_function(fn):
     return hasattr(fn, '__call__')
 def df_filter(df, fn):
@@ -1133,13 +1126,13 @@ def ClustMatrix(n, m):
     #用kmeans聚类
     k = KMeans(n_clusters=n)
     if type(m) == list:
-        results_n = np.zeros((len(X),2))
+        results_n = np.zeros((len(m),2))
         results_n[:,0] = 1
-        results_n[:,1] = np.array(X)
+        results_n[:,1] = np.array(m)
         m = results_n    
     k.fit(m)    
     result = k.cluster_centers_
-    total = len(X)
+    total = len(m)
     for label in np.unique(k.labels_):
         c = float(len(k.labels_[k.labels_== label]))/total
         result[label, 0] = c

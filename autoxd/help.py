@@ -68,11 +68,6 @@ def myprint(a1, a2='', a3='', a4='', a5='', a6='', a7=''):
             if hasattr(val, "myprint"):
                 val.myprint()
                 continue
-            if isinstance(val, str):
-                val = val.decode('utf-8')
-            if isinstance(val, unicode):
-                val = val.encode('gb2312')
-                #val = val.decode("utf-8")
             if isinstance(val, float):
                 val = round(val, 4)
             s += str(val)
@@ -109,11 +104,6 @@ def print2(a1, a2='', a3='', a4='', a5='', a6='', a7=''):
             if hasattr(val, "myprint"):
                 val.myprint()
                 continue
-            if isinstance(val, str):
-                val = val.decode('utf-8')
-            if isinstance(val, unicode):
-                val = val.encode('gb2312')
-                #val = val.decode("utf-8")
             if isinstance(val, float):
                 val = round(val, 4)
             s += str(val)
@@ -455,6 +445,7 @@ from six.moves.urllib.error import URLError
 from six.moves.urllib.request import urlretrieve
 
 def get_file(origin, fpath):
+    error_msg = 'URL fetch failure on {}: {} -- {}'
     CreateDir(os.path.dirname(fpath))
     try:
         try:

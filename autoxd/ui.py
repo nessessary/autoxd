@@ -503,6 +503,7 @@ def TradeResult_Boll(pl, bars, zhijin,changwei, title=''):
     signals['positions'] = bars['positions']
     ShowTradeResult2(pl, bars, signals, zhijin,changwei , 0, freq=30, title=title)
 def testTradeResult_Boll():
+    from autoxd import stock
     code = '002074'
     bars = stock.CreateFenshiPd(code, '2017-7-22','2017-8-4')
     if len(bars)>0:
@@ -535,6 +536,7 @@ def drawFenshi(pl, df_fenshi, title=None):
     pl.show()
     pl.close() 
 def test_drawFenshi():
+    from autoxd import stock
     code = '600100'
     df_fenshi = stock.FenshiEx(code, is_fuquan=True).df
     drawFenshi(pl, df_fenshi)
@@ -592,6 +594,7 @@ def drawKline(pl, df_code, df_dp=None, df_bk=None, title=None, df_syl=None, lege
     pl.show()
     pl.close()
 def test_drawKline():
+    from autoxd import stock
     code, start_day, end_day = '600100','',''
     df = stock.getHisdatDataFrameFromRedis(code, '', '')
     code = stock.getDapanCode(code)
@@ -835,12 +838,14 @@ def draw3d(df=None, titles=None, datas=None):
 
 class MyTest(unittest.TestSuite):
     def _test_DrawTs(self):
+        from autoxd import stock
         code = '300059'
         date = ['2016-1-1','2016-3-1']
         fenshi = stock.getFenshiDfUseRedis(code, date[0],date[1])
         print(fenshi)
         DrawTs(pl, ts=fenshi['p'])
     def _test_DrawZZ(self):
+        from autoxd import stock
         code = '300033'
         df_five_hisdat = stock.getFiveHisdatDf(code)
         closes = df_five_hisdat['c'][-500:]
@@ -881,6 +886,7 @@ class MyTest(unittest.TestSuite):
         code = jx.CYJM长盈精密
         #drawKlineUseDf(pl, df)
     def _test_drawKlin(self):
+        from autoxd import stock
         code = jx.THS
         df = stock.getHisdatDataFrameFromRedis(code)
         drawKline(pl, df, legend2=['成交量'])

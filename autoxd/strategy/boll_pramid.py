@@ -281,7 +281,7 @@ class Strategy_Boll_Pre(qjjy.Strategy):
     def _getAccount(self):
         if self.is_backtesting:
             return self.data.account	#LocalAccount
-        return tc.TcAccount(self.data)  
+        raise NotImplementedError('实盘交易账户模块 autoxd.tc 不存在, 只支持回测')
     def _compensate(self, num, bSell, code):
         """回归初始仓位, 补偿损失的仓位, 在大涨或大跌时调用
         return: int 新的交易数量"""
@@ -313,7 +313,7 @@ class Strategy_Boll_Pre(qjjy.Strategy):
         if len(df) > 0:
             df = df[df['证券代码']==code]
             df = df[df['买0卖1']==str(bSell)]
-            df = df[df['状态说明'] == tc.TCAccountCache.enum.yibao]
+            df = df[df['状态说明'] == '已报']
             bHaveWeiTuo = False
             chajia = self.trade_ratio/2
             for p in df['委托价格']:
@@ -332,7 +332,7 @@ class Strategy_Boll_Pre(qjjy.Strategy):
         return self._getAccount().Order(bSell, code, price, num)
 
 def Run(codes, task_id=0):
-    from five_chengben import fnSample
+    from autoxd.strategy.five_chengben import fnSample
     #agl.LOG('sdf中')
     #codes = ['300033']
     def setParams(s):

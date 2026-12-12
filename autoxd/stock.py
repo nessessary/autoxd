@@ -72,6 +72,13 @@ def get_dapan_codes():
 def get_etf_codes():
     return myenum.ETF.all_codes
 
+def createThs():
+    """同花顺F10/板块数据接口, 依赖外部模块 thsstockinfo(不在本仓库中)"""
+    try:
+        import thsstockinfo
+    except ImportError:
+        raise NotImplementedError('同花顺数据模块 thsstockinfo 未安装, 板块/F10相关功能不可用')
+    return thsstockinfo.createThs()
 def get_bankuais():
     """获取同花顺的全部板块名称列表 return: list"""
     key = myredis.enum.KEY_BANKUAIS
@@ -394,6 +401,26 @@ class mytest(unittest.TestCase):
         df_bk = getHisdatDataFrameFromRedis('手机游戏')
         BETA(df['c'], df_bk,pl)
 
+    def test_fuquan_multiply(self):
+        """乘法前复权: 除权日前后价格连续, 高分红股不会出现0或负价格"""
+        idx = pd.DatetimeIndex(['2026-01-05', '2026-01-06', '2026-01-07', '2026-01-08'])
+        df = pd.DataFrame({'o': [10., 10., 9., 4.5], 'h': [10., 10., 9., 4.5], 'l': [10., 10., 9., 4.5],
+                           'c': [10., 10., 9., 4.5], 'v': [1, 1, 1, 1]}, index=idx)
+        # 01-07 每10股派10元(每股1元), 01-08 每10股送10股
+        fh = pd.DataFrame([[0, 10, '2026-01-07'], [10, 0, '2026-01-08']])
+        out = calc_fuquan_use_fenhong(df, fh)
+        self.assertEqual(out['c'].round(6).tolist(), [4.5, 4.5, 4.5, 4.5])
+        self.assertEqual(df['c'].tolist(), [10., 10., 9., 4.5])     #不修改原数据
+        # 累计派现超过现价: 减法口径会变负, 乘法口径保持为正
+        df2 = pd.DataFrame({'o': [3.] * 4, 'h': [3.] * 4, 'l': [3.] * 4, 'c': [3., 2., 1.2, 1.], 'v': [1] * 4}, index=idx)
+        fh2 = pd.DataFrame([[0, 10, '2026-01-06'], [0, 8, '2026-01-07'], [0, 2, '2026-01-08']])
+        self.assertTrue((calc_fuquan_use_fenhong(df2, fh2)[['o', 'h', 'l', 'c']] > 0).all().all())
+    def test_fuquan_five(self):
+        """5分钟线: 除权日之前的所有bar都乘以同一因子, 除权日当天不变"""
+        idx = pd.DatetimeIndex(['2026-01-06 14:55', '2026-01-06 15:00', '2026-01-07 09:35', '2026-01-07 09:40'])
+        df = pd.DataFrame({'o': [10.] * 4, 'h': [10.] * 4, 'l': [10.] * 4, 'c': [10., 10., 9., 9.], 'v': [1] * 4}, index=idx)
+        out = calc_fuquan_use_fenhong(df, pd.DataFrame([[0, 10, '2026-01-07']]))
+        self.assertEqual(out['c'].round(6).tolist(), [9., 9., 9., 9.])
     def test_calc_fuquan(self):
         code = jx.SNYL赛诺医疗
         df = getHisdatDf(code)
@@ -496,7 +523,7 @@ class mytest(unittest.TestCase):
         bankuai = '人工智能'
         print(get_bankuai_avg_syl(bankuai))
 
-        df = THS().df_jll
+        df = createThs().df_jll
         df = df[df['code']=='300033']
         print(df)
     def _test_bankuai_analyze(self):
@@ -735,37 +762,34 @@ def get_onecode_beta(code, day, pl=None):
     df_dp = getHisdatDataFrameFromRedis('手机游戏')
     return BETA(df['c'], df_dp, pl)
 def calc_fuquan_use_fenhong(df, df_fenhong):
-    """获取复权后的历史数据, 用分红表来计算复权 , 前复权
-    df: 日k线
-    df_fenhong: 分红表
-    return: df"""
-    if len(df_fenhong) == 0:
+    """前复权(乘法口径, 与通达信/同花顺一致), 日线和5分钟线通用
+    除权日前一根bar的收盘价 pc, 除权参考价 pre = (pc - 派现/10 + 配股/10*配股价) / (1 + 送转/10 + 配股/10),
+    除权日之前的 o/h/l/c 都乘以 pre/pc; 不会出现减法口径的0或负价格
+    df: k线, 未复权
+    df_fenhong: 分红表, 列 0送转股(每10股) 1派现(元/10股) 2除权日 [3配股(每10股) 4配股价]
+    return: df 新的DataFrame"""
+    df = df.copy()
+    if len(df_fenhong) == 0 or len(df) < 2:
         return df
-    #有些分红表先把未来的日期写上了
-    #用df的最后日期截断分红表
-    end_day = agl.datetime_to_date(df.index[-1])
-    df_fenhong = df_fenhong[df_fenhong[2].map(lambda x: help.DateToInt(x)<=help.DateToInt(end_day))]
-    #日期早的在前面
-    df_fenhong = df_fenhong.sort_values(by=2)
+    df_fenhong = df_fenhong.drop_duplicates()
+    closes = df['c'].values.astype(float)
+    factor = np.ones(len(df))
     for i in range(len(df_fenhong)):
-        gu, money, date = df_fenhong.iloc[i]
-        if len(df.loc[:date]) < 2:
+        r = df_fenhong.iloc[i]
+        gu, money, date = float(r.iloc[0]), float(r.iloc[1]), r.iloc[2]
+        peigu = float(r.iloc[3]) if len(r) > 3 else 0.0
+        peigujia = float(r.iloc[4]) if len(r) > 4 else 0.0
+        pos = df.index.searchsorted(pd.Timestamp(date))
+        if pos <= 0 or pos >= len(df):
             continue
-        date = agl.df_get_pre_date(df, date)
-        if money > 0:
-            money = money * 0.1
-            df['o'].loc[:date] -= money
-            df['h'].loc[:date] -= money
-            df['c'].loc[:date] -= money
-            df['l'].loc[:date] -= money
-        if gu > 0:
-            # x = cur / (1+y/10)
-            gu = 1+gu/10
-            df['o'].loc[:date] /= gu
-            df['h'].loc[:date] /= gu
-            df['c'].loc[:date] /= gu
-            df['l'].loc[:date] /= gu
-    return df	    
+        pc = closes[pos - 1]
+        pre = (pc - money / 10 + peigu / 10 * peigujia) / (1 + gu / 10 + peigu / 10)
+        if pc > 0 and pre > 0:
+            factor[:pos] *= pre / pc
+    for col in ['o', 'h', 'l', 'c']:
+        if col in df.columns:
+            df[col] = df[col].values * factor
+    return df
 #def test_calc_fuquan_use_fenhong():
     #ths = createThs()
     #code = get_codes(myenum.randn, 1)[0]
@@ -778,8 +802,40 @@ def calc_fuquan_use_fenhong(df, df_fenhong):
 
 ###基本面#######
 g_table_fenhong = None    
-def getFenHong(code):
+g_xdxr_cache = {}
+g_xdxr_ok = True
+def _getFenHongTdx(code):
+    """从pytdx除权除息信息取分红表, 数据实时; 失败返回None
+    return: df 列 0送转股 1派现 2除权日 3配股 4配股价 (均为每10股)"""
+    global g_xdxr_ok
+    if not g_xdxr_ok:
+        return None
+    if code in g_xdxr_cache:
+        return g_xdxr_cache[code]
+    try:
+        api = tdx.create()
+        x = api.to_df(api.get_xdxr_info(IsShangHai(code), code))
+    except Exception:
+        g_xdxr_ok = False   #网络不可用时不再重试, 改用本地分红表
+        return None
+    rows = []
+    if len(x) and 'category' in x:
+        for _, r in x[x['category'] == 1].iterrows():
+            v = [float(r[k] or 0) for k in ('songzhuangu', 'fenhong', 'peigu', 'peigujia')]
+            date = '%04d-%02d-%02d' % (int(r['year']), int(r['month']), int(r['day']))
+            rows.append([v[0], v[1], date, v[2], v[3]])
+    df = pd.DataFrame(rows, columns=range(5))
+    g_xdxr_cache[code] = df
+    return df
+def getFenHong(code, source='auto'):
+    """分红送转表
+    source: auto 优先pytdx除权除息(实时), 失败时用本地 datas/fenhong.csv(更新可能滞后) | tdx | csv
+    return: df 列 0送转股 1派现 2除权日 [3配股 4配股价]"""
     global g_table_fenhong
+    if source in ('auto', 'tdx'):
+        df = _getFenHongTdx(code)
+        if df is not None or source == 'tdx':
+            return df
     if g_table_fenhong is None:
         g_table_fenhong = fenhong.FenHongTable()
     return g_table_fenhong.getOne(code)
@@ -1767,13 +1823,13 @@ def IsZhiShuCode(code):
     return True
 def IsWhiteHorse(code):
     """白马股"""
-    ths = THS.getInstance()
+    ths = createThs()
     df_gaiyao = ths.df_gaiyao
     s = df_gaiyao[df_gaiyao['code'] == code]['概念贴合度排名'].tolist()[0]
     return s.find('白马股')>=0
 def IsLanChouGu(code):
     """蓝筹股"""
-    ths = THS.getInstance()
+    ths = createThs()
     df_gaiyao = ths.df_gaiyao
     s = df_gaiyao[df_gaiyao['code'] == code]['财务分析'].tolist()[0]
     return s.find('蓝筹')>=0
