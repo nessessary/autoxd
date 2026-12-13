@@ -9,10 +9,10 @@ import os
 import numpy as np
 import pandas as pd
 import sys, datetime
-from autoxd import live_policy,stock,agl,help,account, myredis
+from autoxd import stock,agl,account
 from dateutil.parser import parse
  
-class Backtest(live_policy.Live, account.BackTestingDelegate):
+class Backtest(account.BackTestingDelegate):
     """兼容在线的回测"""
     def __init__(self, fill_mode='close'):
         """fill_mode: close 委托按给定价格当根成交 | next_open 日线模式下次日开盘成交"""
@@ -119,48 +119,19 @@ class Backtest(live_policy.Live, account.BackTestingDelegate):
         col名字说明：t - 时间 ; b - 买卖 ; p - 价格; v - 手数; d - 多少账号在交易;
         return: pd.DataFrame
         """
-        pre_day = help.MyDate.s_Dec(self.day, -10)
+        pre_day = agl.MyDate.s_Dec(self.day, -10)
         df = self.dict_fenshi[code]
         df = df.loc[pre_day:self.tick]
         return df
     def get_fiveminhisdat(self, code):
         df = self.panel_fiveminhisdat[code]
         return df[:self.tick]
-    def get_bankuaisort(self):
-        a = np.zeros(500*200, dtype=np.int8)
-        l = self.GetBankuaiSort(a)
-        s = agl.ArrayToStr(a[:l])
-        a = np.array(s.split("|"))[:-1]
-        a=a.reshape((len(a)/2, 2))
-        df = pd.DataFrame(a)
-        df[1] = df[1].astype('float')
-        return df
-    def getTotalMoeny(self):
-        return self.GetTotalMoney(self.account)
-    def getCanUseMoney(self):
-        return self.GetCanUseMoney(self.account)
-    def get_stocklist(self, code):
-        a= np.zeros(200, dtype=np.int8)
-        l = self.GetStockList(self.account, code, a)
-        s = agl.ArrayToStr(a[:l])
-        return s.split('|')
     def buy(self, code, num, price):
         date = self.tick
         return self.account.buy(code, price, num, date)
     def sell(self, code, num, price):
         date = self.tick
         return self.account.sell(code, price, num, date)
-    def IsWeituo(self, code, num, price):
-        """对于模拟分时买入的判断， """
-        order = self.account.getLastWeiTuo(code)
-        if order.num == num and agl.Eq(order.price, price):
-            return True
-        return False
-    def getLastWeituo(self, code):
-        a= np.zeros(200, dtype=np.int8)
-        l = self.GetLastWeituo(self.account, code, a)
-        s= agl.ArrayToStr(a[:l])
-        return s.split('|')
     #account.BackTestingDelegate
     def getCurTickTime(self):
         return self.tick
@@ -245,7 +216,7 @@ class mytest(unittest.TestCase):
     def test_runner_five_bars(self):
         """5分钟模式每天48根bar, 不重复13:00"""
         from autoxd import backtest_runner
-        from autoxd.strategy import qjjy
+        from autoxd.strategy_base import Strategy
         days = pd.bdate_range('2026-01-05', '2026-01-09')
         times = [t for t in pd.date_range('09:35', '11:30', freq='5min').time] + \
             [t for t in pd.date_range('13:05', '15:00', freq='5min').time]
@@ -253,7 +224,7 @@ class mytest(unittest.TestCase):
         five = pd.DataFrame({'o': 10., 'h': 10.1, 'l': 9.9, 'c': 10., 'v': 1.}, index=idx)
         daily = pd.DataFrame({'o': 10., 'h': 10.1, 'l': 9.9, 'c': 10., 'v': 48.}, index=days)
         seen = []
-        class S(qjjy.Strategy):
+        class S(Strategy):
             def Run(self):
                 seen.append(self.data.get_hisdat('300033', '5min').index[-1])
         orig = (stock.getFenHong, backtest_runner.BackTestPolicy._Report)
@@ -323,7 +294,7 @@ def test_strategy(codes, strategy_name, cbfn_setparams=None, mode=1, start_day='
             end_day = cur_day
         #if start_day == '':
             ##再次修正为已有数据的20天
-            #start_day = help.MyDate.s_Dec(end_day, -day_num)
+            #start_day = agl.MyDate.s_Dec(end_day, -day_num)
         d1,d2 = p.initData(start_day, end_day)
         
         if d1 != d2:        

@@ -3,15 +3,15 @@
 """boll分仓, 择时策略"""
 import numpy as np
 import pandas as pd, pylab as pl
-from autoxd.strategy import boll_pramid
-from autoxd import backtest_policy, stock, myenum, agl, account as ac, help, myredis, sign_observation as so, ui
+from autoxd.strategy_base import Strategy
+from autoxd import backtest_policy, stock, myenum, agl, account as ac, myredis, sign_observation as so, ui
 from autoxd.pinyin import stock_pinyin3 as jx
 import os,warnings
 from autoxd.stock import DataSources
 
 agl.tic()
 
-class BollFenCangKline(boll_pramid.Strategy_Boll_Pre):
+class BollFenCangKline(Strategy):
     """基于日线的boll分仓, 基本指标使用日线Boll以及日线Four"""
       
     def setParams(self, *args, **kwargs):

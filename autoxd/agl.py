@@ -7,11 +7,14 @@
 import os
 import numpy as np
 import pandas as pd
-from autoxd import help,myenum,myredis
-import sys,pickle,os,random,shutil, urllib, dateutil, logging, charade, zipfile, re, math,time, datetime,dateutil,gzip
+from autoxd import myenum,myredis
+import sys,pickle,random,shutil, urllib, dateutil, logging, charade, zipfile, re, math,time, datetime,gzip
 import _pickle as cPickle
 from PIL import Image
 from sklearn.utils import shuffle
+from contextlib import closing
+from six.moves.urllib.request import urlopen, urlretrieve
+from six.moves.urllib.error import HTTPError, URLError
 import traceback
 import pprint
 from sklearn.cluster import KMeans
@@ -532,15 +535,15 @@ class SerialMgr:
         fname = os.path.basename(file_name)
         fname = fname.replace('.py', '')
         fname = 'datas/'+fname+'_'+fn_name+'.df'
-        help.FileDelete(fname)
+        FileDelete(fname)
     @staticmethod
     def delFile(fn):
         """删除serialAuto上次生成的文件， 好让其重新生成"""
         caller_name = getCallerName()
         fname = 'datas/' + caller_name +'.searial'	
-        help.FileDelete(fname)	
+        FileDelete(fname)	
         fname = str(fname).replace('.searial','.df')
-        help.FileDelete(fname)
+        FileDelete(fname)
     @staticmethod
     def serialAuto(fn, *args, **kwargs):
         """对于大数据, 进行dump到数据目录, 统一序列化和反序列化
@@ -560,12 +563,12 @@ class SerialMgr:
         #删除文件
         if 'restart' in list(kwargs.keys()):
             if kwargs['restart'] == True:
-                if help.FileExist(fname):
-                    help.FileDelete(fname)
+                if FileExist(fname):
+                    FileDelete(fname)
                 else:
                     fname = str(fname).replace('.searial','.df')
-                    if help.FileExist(fname):
-                        help.FileDelete(fname)
+                    if FileExist(fname):
+                        FileDelete(fname)
         #相对目录转绝对目录
         result = SerialMgr.unserial(fname)
         if isinstance(result, list) and len(result)==0:
@@ -1194,3 +1197,456 @@ def main(args):
 if __name__ == "__main__":
     args = sys.argv[1:]
     main(args)
+
+# ===== merged from autoxd/help.py =====
+
+
+#----------------------------------------------------------------------
+#def OutputString(s):
+        #""""""
+        #p = wave.Wavelet_Filter()
+        #p.OutputString(s)
+
+#----------------------------------------------------------------------
+def myprint(a1, a2='', a3='', a4='', a5='', a6='', a7=''):
+    """"""
+    global g_s
+    global g_w
+    vals = [a1, a2, a3, a4, a5, a6, a7]
+    s = '['
+    for val in vals:
+        if val != '':
+            if hasattr(val, "myprint"):
+                val.myprint()
+                continue
+            if isinstance(val, float):
+                val = round(val, 4)
+            s += str(val)
+            s += " "
+    s += ']'
+    print( s)
+    #g_s += s
+    #g_s += "\n"
+    #g_w.WriteMemFile(s)
+    #f = open('e:\\apache\\apache\\htdocs\\stock\\data.txt', 'a')
+    #f.write(s)
+    #f.write("\n")     
+def convert(val):
+    return val     
+#得到当前目录的上一级目录
+def GetParentDir(path):
+    return os.path.abspath(os.path.join(path, os.path.pardir))
+def CreateDir(path):
+    if not os.path.isdir(path):
+        os.makedirs(path)
+def FileExist(path):
+    return os.path.isfile(path)
+def FileDelete(path):
+    if FileExist(path):
+        os.remove(path)
+def print2(a1, a2='', a3='', a4='', a5='', a6='', a7=''):
+    """"""
+    global g_s
+    global g_w
+    vals = [a1, a2, a3, a4, a5, a6, a7]
+    s = '['
+    for val in vals:
+        if val != '':
+            if hasattr(val, "myprint"):
+                val.myprint()
+                continue
+            if isinstance(val, float):
+                val = round(val, 4)
+            s += str(val)
+            s += " "
+    s += ']'
+    print(s)
+#
+#----------------------------------------------------------------------
+
+
+#
+#浮点等于
+def float_EQ(price1, price2):
+    """"""
+    return price1 < price2+0.01 and price1 > price2-0.01
+
+
+#
+#勾股定理
+#----------------------------------------------------------------------
+def calcPTLength(x, y):
+    """"""
+    return (x**2 + y**2)**0.5
+
+#
+########################################################################
+class MyDate:
+    """一个简单的日期计算类"""
+    d = ''
+
+    #----------------------------------------------------------------------
+    def __init__(self, date):
+        """Constructor"""
+        if isinstance(date, str):
+            self.d = StrToDate(date)
+        else:
+            assert(isinstance(date, datetime.date))
+            self.d =  date
+    #    
+    #----------------------------------------------------------------------
+    def Add(self, daynum):
+        """daynum 加减的天数"""
+        if daynum > 0:
+            self.d += datetime.timedelta(days = daynum)
+        else:
+            self.d = self.d - datetime.timedelta(days = abs(daynum))
+        return self.d
+
+    #
+    def GetDate(self):
+        """ return : datetime"""
+        return self.d
+    #----------------------------------------------------------------------
+    def Next(self):
+        """下一天"""
+        return self.Add(1)
+    #
+    #----------------------------------------------------------------------
+    def ToStr(self):
+        """转换为字符串"""
+        month = str(self.d.month)
+        if len(month) == 1:
+            month = '0'+month
+        day =  str(self.d.day)
+        if len(day) == 1:
+            day = '0'+day
+        s = str(self.d.year) + "-" + month + "-" + day
+        return s
+    #----------------------------------------------------------------------
+    def echo(self):
+        """"""
+        s = self.ToStr()
+        return s
+        #return self.d.strftime("%Y-%m-%d")
+    @staticmethod
+    def s_Dec(day, daynum):
+        """直接对日期做加减法 
+        day : str
+        return: str date"""
+        d = MyDate(day)
+        d.Add(daynum)
+        return d.ToStr()
+
+#----------------------------------------------------------------------
+def StrToDate(date):
+    """2013-4-24 => datetime"""
+    if date == '':
+        date = str(datetime.date.today())
+    date = date.split("-")
+
+    return datetime.date(int(date[0]), int(date[1]), int(date[2]))
+def getPercentString(percent):
+    if percent == None:
+        return ""
+    if percent == "":
+        return ""
+    return ("%.2f"%(percent*100)) + "%"
+def p(p):
+    return ("%.2f"%(float(p)))
+#
+#找到数组最大值下标
+#----------------------------------------------------------------------
+def FindArrayMaxPos(a):
+    """"""
+    m = 0
+    max_pos = 0
+    for i in range(0, len(a)):
+        if a[i] > m :
+            m = a[i]
+            max_pos = i
+
+    return max_pos
+
+
+#
+#日期转整数
+#----------------------------------------------------------------------
+def DateToInt(date):
+    """"""
+
+    if isinstance(date, str):
+        date.replace("-", "")
+    else:
+        if 0:date = datetime.date
+        date = date.year*10000 + date.month*100 + date.day
+        date = int(date)
+    return date
+
+
+#数组唯一
+#----------------------------------------------------------------------
+def array_unique(a):
+    """"""
+
+    i = 0
+    while(i<len(a)) :
+        cur = a[i]
+        i += 1
+        j = i
+        while(j<len(a)):
+            if cur == a[j]:
+                del a[j]
+                #print a
+            j += 1
+
+
+#
+def array_find(a, v):
+    """
+    find a value at array
+    a : [array] one dim
+    v : value of array
+    return : Ture or False
+    """
+
+    for x in a:
+        if x == v:
+            return True
+    return False
+
+
+
+#----------------------------------------------------------------------
+def SpliteDate(s, e, n):
+    """
+    把一个时间段平均分成几分
+    @s 开始时间
+    @e 结束时间
+    @n 分成几份
+    return : 分割后的时间字符串
+    """
+
+    #计算总天数
+    d1 = StrToDate(s)
+    d2 = StrToDate(e)
+    d = d2 - d1
+    day = d / n
+
+    res = []
+    d1 = MyDate(s)
+    res.append(d1.echo())
+    for i in range(0, n):
+        d1.Add(day.days+1)
+        res.append(d1.echo())
+    return res
+
+
+
+#----------------------------------------------------------------------
+def ClearDir(path):
+    """删除目录中的文件"""
+    for root, dirs, files in os.walk( path ):
+        for f in files:
+            f = path + f
+            os.remove(f)
+
+#
+#----------------------------------------------------------------------
+def ClearPath(path):
+    """删除目录, 需要先把目录的只读属性取消"""
+    for root, dirs, files in os.walk( path ):
+        for f in dirs:
+            print(f)
+            if str(f).find(".svn") >= 0:
+                f = root + "\\" + f +"\\"
+                shutil.rmtree(f)
+
+
+########################################################################
+class StatReport:
+    """通过遍历info来统计回测结果"""
+
+    lose_num = 0     
+    #----------------------------------------------------------------------
+    def __init__(self):
+        """Constructor"""
+
+    #----------------------------------------------------------------------
+    def ReadLine(self, line):
+        """"""
+        v = str(line).split(" ")
+        return float(v[2])
+
+    #----------------------------------------------------------------------
+    def ReadFileLastLin(self, fname):
+        """"""
+        f = open(fname)
+        lastline = ""
+        for line in f.readlines():
+            lastline = line
+        v = self.ReadLine(lastline)
+        #print v
+        if v < 50000.0:
+            self.lose_num += 1
+        f.close()
+
+    #----------------------------------------------------------------------
+    def Travl(self, path):
+        """"""
+        total_num = 0
+        for root, dirs, files in os.walk( path ):
+            for f in files:
+                f = path + f
+                self.ReadFileLastLin(f)
+                total_num += 1
+
+        return [self.lose_num, total_num]
+
+
+#
+def MoveRadixPoint(h, l, n, k):
+    i = 0
+    if h-l > n*k:
+        while ( h-l > n*k):
+            h = h / 10.0
+            l /= 10.0
+            i += 1
+    else:
+        while h-l < n:
+            h *= 10.0
+            l *= 10.0
+            i -= 1
+    return [h,l,i]
+#
+#----------------------------------------------------------------------
+def MutiS(n):
+    """"""
+    val = 1
+    while n >0:
+        n -= 1
+        val *= 10
+    while n <0:
+        n += 1
+        val /= 10.0
+    return val
+#
+#----------------------------------------------------------------------
+def DecS(n):
+    """"""
+    i = 0
+    while n >1 :
+        n /= 10
+        i += 1
+    if(i>0):
+        i -= 1
+    return i
+
+#----------------------------------------------------------------------
+def AnalyzeNavtiveInt(high, low, grid):
+    """"""
+    max_grid = 6
+    #dec_num = DecS(high-low)
+
+    grids = [grid]
+
+
+    result = []
+    for g in grids:
+        high1, low1, move_num = MoveRadixPoint(high, low, g, max_grid)
+        if move_num == 0:
+            for i in range(low1/g+1, high1/g+1):
+                result.append( i*g*MutiS(move_num))
+            return result
+
+
+    for g in grids:
+        high1, low1, move_num = MoveRadixPoint(high, low, g, max_grid)
+        grid_num = (high1 - low1) / g
+        if grid_num<= max_grid :
+            #print grid_num
+            for i in range(low1/g+1, high1/g+1):
+                result.append( i*g*MutiS(move_num))
+            return result
+    return result
+#
+#----------------------------------------------------------------------
+def findMaxAnalyzeNavtiveInt(high, low):
+    """"""
+    print(high, low)
+    grids = [5, 10, 20,30]
+    results = []
+    size_len = 0
+    index = 0
+    for i in range(0, len(grids)):
+        c = AnalyzeNavtiveInt(high, low, grids[i])
+        if len(c) > size_len:
+            size_len = len(c)
+            index = i
+        results.append(c)
+
+    print(results[index])
+#
+
+
+def get_file(origin, fpath):
+    error_msg = 'URL fetch failure on {}: {} -- {}'
+    CreateDir(os.path.dirname(fpath))
+    try:
+        try:
+            urlretrieve(origin, fpath, None)
+        except URLError as e:
+            raise Exception(error_msg.format(origin, e.errno, e.reason))
+        except HTTPError as e:
+            raise Exception(error_msg.format(origin, e.code, e.msg))
+    except (Exception, KeyboardInterrupt) as e:
+        if os.path.exists(fpath):
+            os.remove(fpath)
+        raise
+
+def abspath_join(cur_file, fname):
+    """
+    # Arguments
+        cur_file :  __file__
+        fname: 目标路径
+    """
+    fname = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), fname))
+    return fname
+
+
+# ===== merged from autoxd/pd_help.py =====
+
+def df_zhangfu(df):
+    """通过df来计算涨幅 return: df"""
+    c = df['c'].tolist()
+    df.loc[:,'zhangfu']=(df['c'][1:] - c[:-1])/c[:-1]
+    return df
+class Df:
+    """辅助, 把一些常用数组调用转换为函数调用"""
+    def __init__(self, df):
+        """df: (index ['hlocv'])"""
+        self.df = df
+        if 0: self.df = pd.DataFrame()
+    def getLastDate(self):
+        """return: datetime.date"""
+        return self.df.index[-1].date()
+    def getLastTime(self):
+        """return: int time"""
+        return int(self.df.tail(1)['t'])
+    def getLastPrice(self):
+        """return: cur price"""
+        return float(self.df.tail(1)['p'])
+    def getDec(self):
+        """获取涨跌差值， 现价-昨收盘"""
+        cur = self.df.tail(1)['p']
+        pre = self.df.loc[-2]['p']
+        return float(cur- pre)/100.0
+    def getCloses(self):
+        """return: np.ndarray"""
+        #取分时的closes
+        try:
+            return np.array(self.df['c'])
+        except:
+            return np.array(self.df['p'])
+    def getVolumes(self):
+        return np.array(self.df['v'])

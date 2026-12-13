@@ -4,7 +4,7 @@
 # found in the LICENSE file.
 # mail: nessessary@qq.com
 import os,sys
-from autoxd import help,agl,ui,myenum,myredis
+from autoxd import agl,ui,myenum,myredis
 from autoxd.pinyin import stock_pinyin3 as jx
 import pyprind
 import time,datetime, dateutil,copy, warnings, unittest,struct, itertools,pickle,re
@@ -267,7 +267,7 @@ class LiveData:
         if code == '510050':
             end_day = agl.CurDay()
             #国庆等长假因素，需要多后退几天
-            start_day = help.MyDate.s_Dec(end_day, -20) 
+            start_day = agl.MyDate.s_Dec(end_day, -20) 
             df_five = mysql.getFiveHisdat(code, start_day)
         #a = np.array(a)
         df = pd.DataFrame(a)
@@ -283,8 +283,8 @@ class LiveData:
         #数据如果太短， 从数据库中补充
         if len(df)<30:
             min_day = min(df.index)
-            end_day = help.MyDate.s_Dec(min_day, -1)
-            start_day = help.MyDate.s_Dec(end_day, -20)
+            end_day = agl.MyDate.s_Dec(min_day, -1)
+            start_day = agl.MyDate.s_Dec(end_day, -20)
             df_five = mysql.getFiveHisdat(code, start_day, end_day)
             df = pd.concat([df_five, df])
         return df
@@ -671,7 +671,7 @@ def summary_bankuai_zhangfu(codes, end_day):
     return: df col=zhangfu, type"""
     if end_day == '':
         end_day = getKlineLastDay()
-    start_day = help.MyDate.s_Dec(end_day, -10)
+    start_day = agl.MyDate.s_Dec(end_day, -10)
     zhangfus = []
     for code in codes:
         df_hisdat = getHisdatDataFrameFromRedis(code, start_day, end_day)
@@ -1157,7 +1157,7 @@ def FuQuan_Fenshi(df_fenshi, df_hisdat):
     for i in range(len(df_fuquan)-1, -1, -1):
         day = str(df_fuquan.index[i])
         day = str.split(day, " ")[0]
-        day = help.MyDate(day)
+        day = agl.MyDate(day)
         day.Add(-1)
         day = day.ToStr()
         z = df_fuquan.loc[i]['z']
@@ -1216,15 +1216,15 @@ class DataSources:
         """mode : 1|0 hisdat|five"""
         type_name = ['kline_five', 'kline']
         fname_2 = 'datas/datasource/%s/%s.hd5'%(type_name[mode],code)
-        fname_2 = help.abspath_join(__file__, fname_2)
-        if not help.FileExist(fname_2):
+        fname_2 = agl.abspath_join(__file__, fname_2)
+        if not agl.FileExist(fname_2):
             url = 'http://autoxd.applinzi.com/getfile.php?code=%s&type=%d'%(code, mode)
             fname = 'datas/datasource/%s/%s.hd5.gz'%(type_name[mode],code)
-            fname = help.abspath_join(__file__, fname)
+            fname = agl.abspath_join(__file__, fname)
             print('get file...')
-            help.get_file(url, fname)
+            agl.get_file(url, fname)
             agl.uncompress_file(fname, fname_2)
-            help.FileDelete(fname)
+            agl.FileDelete(fname)
         df = pd.read_hdf(fname_2)
         return df
     @staticmethod
@@ -1865,7 +1865,7 @@ def df_zhangfu(df):
     #codes = get_codes(myenum.all)
     #end_day = agl.CurDay()
     ##end_day = '2015-8-16'
-    #start_day = help.MyDate.s_Dec(end_day, -15)    
+    #start_day = agl.MyDate.s_Dec(end_day, -15)    
     #for code in codes:
         #getHisdatDataFrameFromRedis(code, start_day, end_day)
 

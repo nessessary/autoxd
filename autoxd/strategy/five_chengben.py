@@ -7,8 +7,8 @@
 
 """基于成本交易"""
 import sys
-from autoxd.strategy import boll_fencang, pd_help
-from autoxd import myredis, agl, help, stock, backtest_policy, ui,account as ac, sign_observation as so
+from autoxd.strategy import boll_fencang
+from autoxd import myredis, agl, stock, backtest_policy, ui,account as ac, sign_observation as so
 from autoxd.pinyin import stock_pinyin3 as jx
 from autoxd.backtest_runner import BackTestPolicy
 #import tushare as ts

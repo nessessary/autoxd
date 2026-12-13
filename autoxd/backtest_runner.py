@@ -11,7 +11,7 @@ import os
 """在线策略入口"""
 import numpy as np
 import sys, copy
-from autoxd import agl,stock,help,ui
+from autoxd import agl,stock,ui
 from autoxd import backtest_policy
 import pylab as pl
 
@@ -35,14 +35,14 @@ class BackTestPolicy:
     def initData(self,start_day, end_day):
         #数据初始化, 生成数据面板
         days = (start_day, end_day)
-        hisdat_start_day = help.MyDate.s_Dec(start_day, -self.warmup_days)
+        hisdat_start_day = agl.MyDate.s_Dec(start_day, -self.warmup_days)
         self.panel_hisdat = stock.DataSources.getHisdatPanl(self.codes, 
                                                             (hisdat_start_day, end_day))
 
         if start_day == '':
             start_day = hisdat_start_day
-        fenshi_start_day = help.MyDate.s_Dec(start_day, -5)
-        fenshi_days = (fenshi_start_day, help.MyDate.s_Dec(end_day, 1))
+        fenshi_start_day = agl.MyDate.s_Dec(start_day, -5)
+        fenshi_days = (fenshi_start_day, agl.MyDate.s_Dec(end_day, 1))
         if self.mode & self.enum.hisdat_five_mode == self.enum.hisdat_five_mode:
             self.panel_fiveminHisdat = stock.DataSources.getFiveMinHisdatPanl(
                 self.codes, fenshi_days)   
@@ -65,7 +65,7 @@ class BackTestPolicy:
             df = self.dict_fenshi[self.codes[0]]
         if len(df) > 0:
             end_day = agl.datetime_to_date(df.index[-1])
-        start_day = help.MyDate.s_Dec(start_day , 2)
+        start_day = agl.MyDate.s_Dec(start_day , 2)
         data_start_day = agl.datetime_to_date(df.index[0])
         if agl.DateDec(data_start_day, start_day) > 0:
             start_day = data_start_day
@@ -85,7 +85,6 @@ class BackTestPolicy:
                 list_closes.append((code, df.iloc[-1]['c']))
             #输出账号结果
             for policy in self.policys:
-                if 0: policy = qjjy.Strategy(data)
                 #policy.get().account.Report()
                 #policy.Report(start_day, end_day)
                 close = self.panel_hisdat[self.codes[0]].iloc[-1]['c']
@@ -143,9 +142,9 @@ class BackTestPolicy:
                         strategy.Run()
     def _TravlDay(self, start_day, end_day):
         """遍历天， 开始时间， 结束时间"""
-        start_day = help.MyDate(start_day)
+        start_day = agl.MyDate(start_day)
         #start_day.Add(3)    #否则取昨收盘会失败
-        end_day = help.MyDate(end_day)
+        end_day = agl.MyDate(end_day)
         while True:
             day = start_day.ToStr()
             #print day
@@ -157,7 +156,7 @@ class BackTestPolicy:
         #绘制图形
         if hasattr(policy, 'Report'):
             policy.Report()
-        #end_day = help.MyDate.s_Dec(end_day, 1)
+        #end_day = agl.MyDate.s_Dec(end_day, 1)
         #bars = stock.CreateFenshiPd(self.code, start_day, end_day)
         if self.mode == 0:
             bars = self.dict_fenshi[self.codes[0]]

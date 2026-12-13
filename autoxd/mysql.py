@@ -12,6 +12,7 @@ except:
 import pandas.io.sql as pdsql
 import pandas as pd
 import numpy as np
+from autoxd import agl
 ########################################################################
 
 """在host中配置mydata.com 对应mysql服务器ip"""
@@ -77,7 +78,7 @@ class StockMysql:
         if start_day !='' :
             sql += " and kline_time>='" + start_day + "'"
         if end_day !='' :
-            end_day = help.MyDate(end_day).Add(1)
+            end_day = agl.MyDate(end_day).Add(1)
             end_day = str(end_day)
             sql += " and kline_time<='" + end_day + "'"
         self.cursor.execute(sql)
