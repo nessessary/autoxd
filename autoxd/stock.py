@@ -191,7 +191,7 @@ class FenshiCodeCache:
             if key.find(fenshi_beta.FenshiBankuaiCache.keyhead)==0:
                 myredis.delkey(key)	
 def getFenshiDfUseRedis(code, start_day, end_day, rule='1min'):
-    """数据更新跑fenshi_redis.py"""
+    """数据更新跑fenshi_cache"""
     df_fenshi = FenshiCodeCache(code).getBankuaiFenshiZhishu()
     if df_fenshi is None:
         df_fenshi = CreateFenshiPd(code, start_day, end_day)
