@@ -347,55 +347,6 @@ def ParallelBar(pl, df):
     df.plot.bar()
     pl.show()
     
-def ShowTradeResult(pl, bars, signals, returns, signal_dependent_num=0):
-    """绘制策略的交易结果
-    注意，bars不能有nan，否则画不出箭头
-    bars: pd.DateFrame 日线等数据集 index为时间 收盘为['c']
-    signals: pd.DateFrame 信号 包含技术指标 index同bars
-    returns: 资金结果, 由backtest.MarketOnClosePortfolio生成
-    signal_dependent_num: 显示signals里的依赖线
-    """
-    # Plot two charts to assess trades and equity curve
-    pl.figure
-    #fig = pl.figure()
-    fig = pl.gcf()
-    fig.patch.set_facecolor('white')     # Set the outer colour to white
-    ax1 = fig.add_subplot(211,  ylabel='Price in RMB')
-
-    # Plot the AAPL closing price overlaid with the moving averages
-    bars['c'].plot(ax=ax1, color='r', lw=2.)
-    #显示信号产生的依据, 最好是使用固定的值， 比如信号线1-n, range(n)
-    if signal_dependent_num>0:
-        signals[np.array(range(signal_dependent_num), dtype=str)].plot(ax=ax1, lw=2.)
-    #signals[['short_ma', 'long_ma']].plot(ax=ax1, lw=2.)
-
-    # Plot the "buy" trades against AAPL
-    ax1.plot(signals.loc[signals.positions == 1.0].index, 
-             bars['c'][signals.positions == 1.0],
-             '^', markersize=10, color='m')
-
-    # Plot the "sell" trades against AAPL
-    ax1.plot(signals.loc[signals.positions == -1.0].index, 
-             bars['c'][signals.positions == -1.0],
-             'v', markersize=10, color='k')
-
-    # Plot the equity curve in dollars
-    ax2 = fig.add_subplot(212, ylabel='Portfolio value in RMB')
-    returns['total'].plot(ax=ax2, lw=2.)
-
-    # Plot the "buy" and "sell" trades against the equity curve
-    ax2.plot(returns.loc[signals.positions == 1.0].index, 
-             returns.total[signals.positions == 1.0],
-             '^', markersize=10, color='m')
-    ax2.plot(returns.loc[signals.positions == -1.0].index, 
-             returns.total[signals.positions == -1.0],
-             'v', markersize=10, color='k')
-
-    # Plot the figure
-    #fig.show()    
-    pl.show()
-    pl.close()
-
 def ShowTradeResult2(pl, bars, signals, zhijin, changwei,signal_dependent_num=0, freq=300, title=''):
     """绘制策略的交易结果, 交易剔除了非交易时间， 资金未剔除， 因此两者的xtick看起来是不一致的
     注意，bars不能有nan，否则画不出箭头
@@ -469,27 +420,6 @@ def ShowTradeResult2(pl, bars, signals, zhijin, changwei,signal_dependent_num=0,
     #fig.show()    
     pl.show()
     pl.close()
-def testShowTradeResult():
-    import backtest
-    from autoxd import stock
-    code = '600100'
-    bars = stock.Guider(code).ToDataFrame()
-    bars = bars.loc['2014':]
-    print(bars.head())
-    #两均线穿越
-    signals = pd.DataFrame(index=bars.index)
-    signals['signal'] = 0.0
-    signals['short_ma'] = stock.MA(closes=np.array(bars['c']), day=5)
-    signals['long_ma'] = stock.MA(closes=np.array(bars['c']), day=20)
-    signals['0'] = signals['short_ma']
-    signals['1'] = signals['long_ma']
-    signals['signal'] = np.where(signals['short_ma'] > signals['long_ma'], 1.0, 0.0)
-    signals['positions'] = signals['signal'].diff()  
-    print(signals)
-    portfolio = backtest.MarketOnClosePortfolio(code, bars, signals, initial_capital=100000.0)
-    returns = portfolio.backtest_portfolio()
-    ShowTradeResult(pl, bars, signals, returns, 2)
-
 def TradeResult_Boll(pl, bars, zhijin,changwei, title=''):
     """显示策略结果
     bars: df 包含有  c字段即可
@@ -857,7 +787,6 @@ class MyTest(unittest.TestSuite):
         #DrawDvsAndZZ(pl, closes, zz)
         
     def _test_ShowTradeResult(self):
-        #testShowTradeResult()
         testTradeResult_Boll()
     def _test_AsynDrawKline(self):
         from autoxd import stock
