@@ -350,23 +350,54 @@ class myException(Exception):
         self.errorcode = errorcode
         self.info = info
         
+_yc_lock = threading.Lock()
+
+
 class TblYc(object):
     """预测表"""
     def __init__(self):
         self.db = createStockDb()
-        
+    def _rollback(self):
+        try:
+            self.db.conn.rollback()
+        except Exception:
+            pass
+
     def insert(self, corp, name,code,adjust, jll,yc_year: int,report_date):
         try:
             
             sql = "insert into yc(corp, name,code,adjust,jll,yc_year,report_date) values('%s','%s','%s','%s','%s',%d,'%s');" %\
                 (corp, name,code,adjust, jll,yc_year,report_date)
-            self.db.ExecSql(sql)
-            self.db.ExecSql('commit')
+            with _yc_lock:
+                self.db.ExecSql(sql)
+                self.db.ExecSql('commit')
         except MySQLdb.IntegrityError as e:
-            # unique conflict
-            pass
+            # unique conflict; 必须回滚, 否则事务会一直持有锁
+            self._rollback()
+        except Exception:
+            self._rollback()
+            raise
                 
         return True
+
+    def insert_many(self, rows):
+        """批量写入预测表, 忽略重复, 一次commit
+
+        rows: [(corp, name, code, adjust, jll, yc_year, report_date), ...]
+        return: 写入行数
+        """
+        if not rows:
+            return 0
+        sql = ("insert ignore into yc(corp, name, code, adjust, jll, yc_year, report_date) "
+               "values(%s, %s, %s, %s, %s, %s, %s)")
+        with _yc_lock:
+            try:
+                n = self.db.cursor.executemany(sql, rows)
+                self.db.conn.commit()
+                return n
+            except Exception:
+                self._rollback()
+                raise
         
     def get(self, code, year):
         sql = "select * from yc where yc.code=%s and yc.yc_year >= %s" % (code, year)

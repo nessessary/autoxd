@@ -482,6 +482,16 @@ def drawKline(pl, df_code, df_dp=None, df_bk=None, title=None, df_syl=None, lege
     """
     if 0: pl = plt
     pl.figure
+    # 上下两个子图使用同一个 x 范围
+    first_days = [df_code.index[0]]
+    last_days = [df_code.index[-1]]
+    if not isinstance(df_dp, type(None)) and len(df_dp) > 0:
+        first_days.append(df_dp.index[0])
+        last_days.append(df_dp.index[-1])
+    if not agl.IsNone(df_bk) and len(df_bk) > 0:
+        first_days.append(df_bk.index[0])
+        last_days.append(df_bk.index[-1])
+    x_left, x_right = min(first_days), max(last_days)
     pl.subplot(211)
     if title != None:
         pl.title(title, fontproperties=getFont())
@@ -506,6 +516,10 @@ def drawKline(pl, df_code, df_dp=None, df_bk=None, title=None, df_syl=None, lege
         df_bk.plot()
         legend.append('bankuai')
     pl.legend(legend, loc='upper left')
+    try:
+        pl.gca().set_xlim(left=x_left, right=x_right)
+    except Exception:
+        pass
     pl.subplot(212)
     df2.plot()
     legend = ['volumns']
@@ -520,6 +534,10 @@ def drawKline(pl, df_code, df_dp=None, df_bk=None, title=None, df_syl=None, lege
         legend.append('jll')
     if legend2 is not None:
         legend = legend2
+    try:
+        pl.gca().set_xlim(left=x_left, right=x_right)
+    except Exception:
+        pass
     pl.legend(legend, loc='upper left')	
     pl.show()
     pl.close()

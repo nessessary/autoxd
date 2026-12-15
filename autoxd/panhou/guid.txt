@@ -1,0 +1,12 @@
+说明：redis 由 run_panhou.bat 自动启动/关闭
+
+1. 打开通达信，导出全部A股/沪港通（txt，不是excel），以及自选股导出
+2. python read_tdxcodes.py -> 直接写入上层 autoxd\datas\tdx_codes.csv / tdx_gan_codes.csv
+3. grab ths f10：grabths.bat（Selenium 单浏览器，每次运行先清空 datas\ths_f10 缓存）
+   分机下载：python grabThsWebStockInfo.py --part 1/4   （2/4、3/4、4/4；只写缓存不重建 huge_dict）
+   合并本地：python merge_ths_cache.py <各份缓存目录或zip>...   （复制后重建 huge_dict）
+4. python gen_stock_pinyin.py -> 直接写入上层 autoxd\pinyin\stock_pinyin3.py
+5. python fenhong.py -> 直接写入上层 autoxd\datas\fenhong.csv / astockchange.csv
+6. python after_hours_hisdat.py
+7. run_panhou.bat（盘后分析/板块指数；加 keep 参数保留 redis，方便重复跑 test_four_avg.py）
+8. 测试 autoxd 策略

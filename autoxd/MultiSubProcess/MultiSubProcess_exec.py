@@ -38,6 +38,9 @@ def main(args):
         i = 0
     #print('arg=',i)
     pd_task = myredis.get_obj('multi')
+    if pd_task is None:
+        print('redis 中没有任务表(multi): redis 未运行, 或任务已丢失')
+        sys.exit(1)
     if 0: pd_task = pd.DataFrame
     #print pd_task.iloc[i]
     v = tuple(pd_task.iloc[i].tolist()[1:])#去掉task_id

@@ -45,6 +45,10 @@ class MultiSubProcess():
     def Run(self):
         self.pd_task.index = range(len(self.pd_task))
         print(self.pd_task)
+        if myredis.createRedis() is None:
+            raise RuntimeError(
+                'Redis 未运行: 多进程需要用 redis 在父子进程间传数据, '
+                '请运行 run_panhou.bat 或先启动 redis')
         #保存任务表
         myredis.set_obj('multi', self.pd_task)
         cmd = sys.executable

@@ -9,16 +9,107 @@ import numpy as np
 import pandas as pd
 import sys
 import redis, pickle
+import atexit
 from datetime import datetime
 
 """保存对象至redis"""
 
+# 全局开关:
+#   AUTOXD_REDIS=0 / false / off  -> 使用进程内内存缓存, 不需要 redis 服务
+#   AUTOXD_REDIS=1 / 未设置        -> 使用本地 redis(6379)
+REDIS_ENABLED = os.environ.get('AUTOXD_REDIS', '1').strip().lower() not in (
+    '0', 'false', 'off', 'no')
+
+class _MemoryRedis(object):
+    """myredis 需要的最小 redis 接口, 用于关闭 redis 时回退到内存."""
+
+    def __init__(self):
+        self.data = {}
+
+    @staticmethod
+    def _key(k):
+        return k.encode('utf8') if isinstance(k, str) else k
+
+    def get(self, key):
+        return self.data.get(self._key(key))
+
+    def set(self, key, value, *args, **kwargs):
+        if isinstance(value, str):
+            value = value.encode('utf8')
+        self.data[self._key(key)] = value
+        return True
+
+    def delete(self, *keys):
+        n = 0
+        for key in keys:
+            if self._key(key) in self.data:
+                del self.data[self._key(key)]
+                n += 1
+        return n
+
+    def exists(self, key):
+        return self._key(key) in self.data
+
+    def keys(self, pattern='*'):
+        return list(self.data.keys())
+
+    def info(self):
+        return {}
+
+
+g_memory = None
 g_redis = None
 g_redis: redis.Redis
+g_closed = False
+
+
+def set_enabled(flag=True):
+    """代码层开关: True 用 redis, False 用进程内缓存. 返回旧值.
+
+    注意: 盘后分析是多进程, 必须用 Redis; False 仅用于单进程调试.
+    """
+    global REDIS_ENABLED, g_redis, g_expire
+    old = REDIS_ENABLED
+    REDIS_ENABLED = bool(flag)
+    g_redis = None
+    g_expire = None
+    return old
+
+
+def is_enabled():
+    return REDIS_ENABLED
+
+
+def _close_connection():
+    """退出前主动断开 redis 连接.
+
+    redis-py 的 Connection.__del__ 在解释器卸载 socket 模块后才执行时,
+    `except socket.error` 会变成 None 并抛
+    TypeError: catching classes that do not inherit from BaseException.
+    这里提前关闭连接, 并禁止退出阶段再建立新连接.
+    """
+    global g_redis, g_closed
+    g_closed = True
+    r = g_redis
+    g_redis = None
+    if r is None:
+        return
+    try:
+        r.connection_pool.disconnect()
+    except Exception:
+        pass
+
+
+atexit.register(_close_connection)
+
+
 class Expire(object):
     """记录key过期时间"""
     EXPIRE_KEY = 'REDIS.EXPIRE'
-    def __init__(self):
+    def __init__(self, load=True):
+        self.data = {}
+        if not load:
+            return
         self.data = get_obj(self.EXPIRE_KEY)
         self.data : dict
         if self.data is None:
@@ -42,17 +133,27 @@ g_expire = None
 
 def createRedis():
     #assert(False)
-    global g_redis
+    global g_redis, g_memory
     global g_expire
+    if g_closed:
+        return None
+    if not REDIS_ENABLED:
+        if g_memory is None:
+            g_memory = _MemoryRedis()
+        g_redis = g_memory
+        if g_expire is None:
+            g_expire = Expire(load=False)
+        return g_redis
     if g_redis is None:
         try:
-            g_redis = redis.Redis(host='localhost', port=6379, db=0) 
-            g_redis.info()
+            r = redis.Redis(host='127.0.0.1', port=6379, db=0,
+                            socket_connect_timeout=0.5)
+            r.ping()
+            g_redis = r
             if g_expire is None:
                 g_expire = Expire()
-        except:
-            #把myredis.com写入hosts
-            #g_redis = redis.Redis(host='myredis.com', port=6379, db=0) 
+        except Exception:
+            g_redis = None
             return None
     return g_redis
 def gen_keyname(fname, fn):
@@ -81,6 +182,8 @@ def set_obj(key, o, expire_time=-1):
 def get_obj(key):
     """用key取值 return: obj 或者 None"""
     r = createRedis()
+    if r is None:
+        return None
     if g_expire is not None:
         g_expire.expire(key)
     o = r.get(key)
@@ -92,10 +195,14 @@ def get_obj(key):
     return o
 def get_Bin(key):
     r = createRedis()
+    if r is None:
+        return None
     return r.get(key)
 def isexist(key):
     r = createRedis()
-    return key in r.keys()
+    if r is None:
+        return False
+    return r.exists(key)
 def delkey(key):
     r = createRedis()
     if r is not None:
@@ -104,16 +211,23 @@ def delKeys(k):
     """删除包含关键字的key
     k: str 关键字"""
     r = createRedis()
+    if r is None:
+        return
     for key in r.keys():
         if str(key).find(k)>=0:
             r.delete(key)
     
 def clear():
     r = createRedis()
+    if r is None:
+        return
     for key in r.keys():
         r.delete(key)
 def getKeys(k=''):
-    keys = list(createRedis().keys())
+    r = createRedis()
+    if r is None:
+        return []
+    keys = list(r.keys())
     if k == '':
         return keys
     find_keys = []
@@ -154,17 +268,6 @@ class Val(object):
         
 def gen_data(filename, call_fn, process_fn):
     key = gen_keyname(filename, call_fn)
-    return createRedisVal(key, process_fn).get()
-
-def gen_data_at_curday(filename, call_fn, process_fn):
-    """跨天后重新调用fn; 一天 只跑一次
-    return: process_fn()"""
-    key = gen_keyname(filename, call_fn)
-    cur_day = str(datetime.now()).split(' ')[0]
-    keys = getKeys(key)
-    if str(key) + cur_day not in keys:
-        delKeys(key)
-    key = key + cur_day
     return createRedisVal(key, process_fn).get()
 
 #记录一些公用的key

@@ -22,3 +22,10 @@
 
 /tools/.bt_cache/
 
+# data and worklogs
+/autoxd/panhou/datas/
+/autoxd/panhou/account_report/
+docs/worklog.txt
+/autoxd/panhou/docs/worklog.txt
+/autoxd/panhou/log.txt
+
