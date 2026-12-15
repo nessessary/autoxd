@@ -4,7 +4,7 @@
 import numpy as np
 import pandas as pd, pylab as pl
 from autoxd.strategy_base import Strategy
-from autoxd import backtest_policy, stock, myenum, agl, account as ac, myredis, sign_observation as so, ui
+from autoxd import backtest_policy, stock, myenum, agl, account as ac, sign_observation as so, ui
 from autoxd.pinyin import stock_pinyin3 as jx
 import os,warnings
 from autoxd.stock import DataSources
@@ -32,7 +32,6 @@ class BollFenCangKline(Strategy):
     def OnFirstRun(self):
         self.key_sell_avg_price = 'BollFenCangKline.SellAvgPrice'+ str(os.getpid())
         self.key_sell_num = 'BollFenCangKline.SellNum'+ str(os.getpid())
-        #myredis.delKeys('BollFenCangKline')
     def _Fire(self, yinkui):
         for i, (r1, r2, f) in enumerate(self.fenchang):
             if f==0 and yinkui < r1:
@@ -179,8 +178,6 @@ def calcYinKui(price, chengben):
 
 def test_strategy():
     cpu_num = 2
-    if myredis.createRedis() is None:
-        cpu_num = 1
     codes = stock.get_codes(flag=myenum.randn, n=cpu_num)
     #codes = ['300434']
     #agl.startDebug()

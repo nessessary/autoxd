@@ -110,7 +110,7 @@ def predict_curday_zhangting():
     df = load_ths_web_export()
     df[df.columns[0]] = df[df.columns[0]].map(lambda x: x.split('.')[0])
     for code in df[df.columns[0]]:
-        df_close = stock.getHisdatDataFrameFromRedis(code)
+        df_close = stock.getHisdatDataFrame(code)
         print(code, stock.ZhangFu(df_close.iloc[-1]['c'], df_close.iloc[-2]['c']))
         df_five = stock.getFiveHisdatDf(code)
         df_five = df_five[agl.CurDay()]
@@ -386,7 +386,7 @@ def resort_yc(df2: pd.DataFrame):
                 guben = df.iloc[i]['总股本']
                 guben = guben.replace('股', '')
                 guben = agl.StrToFloat(guben)
-                df_close = stock.getHisdatDataFrameFromRedis(code)
+                df_close = stock.getHisdatDataFrame(code)
                 if len(df_close) == 0:
                     try:
                         df_close = mysql.getHisdat(code)
@@ -450,7 +450,7 @@ class findZhuangGu:
         #codes = stock.get_codes(flag=myenum.randn, n=100)
         df_result = pd.DataFrame([])
         for code in codes:
-            df_hisdat = stock.getHisdatDataFrameFromRedis(code)
+            df_hisdat = stock.getHisdatDataFrame(code)
             #去除新股
             if len(df_hisdat) < 60:
                 continue
@@ -562,8 +562,8 @@ class mytest(unittest.TestCase):
 
         
 def main(args):
-    #更新redis
-    #stock.Guider.DumpToRedis()
+    #更新本地日线快照
+    #stock.dump_hisdat_snapshot()
     #bankuai_zhishu.calc()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")	    

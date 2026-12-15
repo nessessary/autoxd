@@ -6,7 +6,7 @@ from autoxd import backtest_policy
 from autoxd import backtest_runner
 from autoxd.backtest_runner import BackTestPolicy
 from autoxd.stock import DataSources
-from autoxd import myredis, agl, stock, backtest_policy, ui,account as ac, sign_observation as so
+from autoxd import agl, stock, backtest_policy, ui,account as ac, sign_observation as so
 import pandas as pd
 import numpy as np
 import talib

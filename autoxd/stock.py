@@ -4,7 +4,7 @@
 # found in the LICENSE file.
 # mail: nessessary@qq.com
 import os,sys
-from autoxd import agl,ui,myenum,myredis
+from autoxd import agl,ui,myenum
 from autoxd.pinyin import stock_pinyin3 as jx
 import pyprind
 import time,datetime, dateutil,copy, warnings, unittest,struct, itertools,pickle,re
@@ -18,6 +18,83 @@ from autoxd import warp_pytdx as tdx
 from autoxd import fenhong,mysql
 from autoxd.pypublish import publish
 #pl = publish.Publish()
+
+# 本地缓存目录: 默认 autoxd/panhou/datas/cache
+CACHE_DIR = os.environ.get('AUTOXD_DATA_CACHE') or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), 'panhou', 'datas', 'cache')
+HISDAT_CACHE_DIR = os.path.join(CACHE_DIR, 'hisdat')
+
+
+def cache_path(*parts):
+    path = os.path.join(CACHE_DIR, *parts)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    return path
+
+
+def hisdat_cache_path(code):
+    os.makedirs(HISDAT_CACHE_DIR, exist_ok=True)
+    import urllib.parse
+    name = urllib.parse.quote(str(code), safe='')
+    return os.path.join(HISDAT_CACHE_DIR, name + '.pkl')
+
+
+def save_hisdat_cache(code, df):
+    pd.to_pickle(df, hisdat_cache_path(code))
+
+
+def getHisdatDataFrame(code, start_day='', end_day=''):
+    """获取日线/板块指数 DataFrame: 优先本地快照, 其次 MySQL(前复权), 进程内不缓存"""
+    code = str(code)
+    path = hisdat_cache_path(code)
+    df = None
+    if os.path.isfile(path):
+        try:
+            df = pd.read_pickle(path)
+        except Exception:
+            df = None
+    if df is None:
+        if not code.isdigit():
+            return pd.DataFrame([])
+        try:
+            df = getHisdatDf(code, method='mysql')
+        except Exception:
+            df = None
+        if df is not None and len(df) > 0:
+            try:
+                save_hisdat_cache(code, df)
+            except Exception:
+                pass
+    if df is None or agl.IsNone(df) or len(df) == 0:
+        return pd.DataFrame([])
+    if start_day != '' and end_day != '':
+        df = df.loc[start_day:end_day]
+    elif start_day != '':
+        df = df.loc[start_day:]
+    elif end_day != '':
+        df = df.loc[:end_day]
+    return df
+
+
+def dump_hisdat_snapshot(codes=None, verbose=True):
+    """把全部日线写入本地快照"""
+    if codes is None:
+        codes = list(get_codes()) + list(get_dapan_codes()) + list(get_etf_codes())
+    os.makedirs(HISDAT_CACHE_DIR, exist_ok=True)
+    n = 0
+    for code in codes:
+        code = str(code)
+        try:
+            df = getHisdatDf(code, method='mysql')
+        except Exception:
+            continue
+        if df is None or len(df) == 0:
+            continue
+        save_hisdat_cache(code, df)
+        n += 1
+    if verbose:
+        print('hisdat snapshot: %d codes -> %s' % (n, HISDAT_CACHE_DIR))
+    return n
+
 
 def get_codes(flag=myenum.exclude_beizhen|myenum.exclude_st, n=0):
     """获取有效的股票列表, enum现在改为myenum
@@ -73,24 +150,26 @@ def createThs():
     return thsstockinfo.createThs()
 def get_bankuais():
     """获取同花顺的全部板块名称列表 return: list"""
-    key = myredis.enum.KEY_BANKUAIS
-    val = myredis.createRedisVal(key, lambda : list(createThs().getBankuais()))
-    return val.get()
+    return list(createThs().getBankuais())
 
 def get_bankuai_codes(bankuai):
     """从板块名获取该板块的股票代码
     bankuai: str 板块名称 包括行业及概念
     return: list"""
-    key = myredis.enum.KEY_THS_GAIYAO
-    val = myredis.createRedisVal(key, lambda: createThs().getDf(0))
+    ths = createThs()
+    try:
+        _, bankuai_codes = ths.getBankuais()
+        if bankuai in bankuai_codes:
+            return list(bankuai_codes[bankuai])
+    except Exception:
+        pass
     codes = []
-    names = ['所属申万行业', '概念贴合度排名']
-    df = val.get()
+    df = ths.getDf(0)
     for i in range(len(df)):
         r = df.iloc[i]
         code = r['code']
         bankuai_cur = ''
-        for name in names:
+        for name in ['所属申万行业', '概念贴合度排名']:
             if name in df.columns:
                 bankuai_cur += str(r[name])
         if bankuai_cur.find(bankuai) >= 0:
@@ -101,9 +180,7 @@ def get_bankuai_avg_syl(bankuai, method='avg'):
     """获取板块平均市盈率
     method: str avg|low|all 平均市盈率|低位聚类|列表
     return: float"""
-    key = myredis.enum.KEY_BANKUAI_AVG_SYL
-    val = myredis.createRedisVal(key, lambda: createThs().getPjSylTable())
-    df = val.get()
+    df = createThs().getPjSylTable()
     df = df[df['行业及概念'] == bankuai]
     if method == 'all':
         return df
@@ -116,27 +193,6 @@ def getKlineLastDay():
     sql = 'select max(kline.kline_time) from kline'
     t = mysql.createStockDb().ExecSql(sql)
     return str(t[0][0])
-def getHisdatDataFrameFromRedis(code, start_day='', end_day=''):
-    """得到日线df从redis, 如果是板块那么返回的是pd.Series 
-    return: df ohlc"""
-    df = myredis.get_obj(code)
-    if agl.IsNone(df):
-        #to call DumpToRedis
-        msg = '%s, getHisdatDataFrameFromRedis no relust, %s, %s'%(code, start_day, end_day)
-        #agl.LOG(msg)
-        return pd.DataFrame([])
-    if start_day != '' and end_day != '':
-        df = df.loc[start_day:end_day]
-    elif start_day != '':
-        df = df.loc[start_day:]
-    elif end_day != '':
-        df = df.loc[:end_day]
-    return df
-
-def getFiveFromRedis(code):
-    key = code + '_five_kline'
-    return myredis.get_obj(key)
-
 def _curTimeStruct():
     """return: time.struct_time 当前时间"""
     return time.strptime(agl.getCurTime(), '%Y-%m-%d %H:%M:%S')
@@ -163,139 +219,18 @@ def is_livetime():
     return: bool"""
     return is_trade_session() and not is_lunch_break()
     
-class FenshiCodeCache:
-    """用redis作为分时的cache"""
-    keyhead = 'fenshicode_'
-    def __init__(self, bankuai_name):
-        self.bankuai_name = bankuai_name
-    def _get_name(self):
-        return self.keyhead+self.bankuai_name
-    def getBankuaiFenshiZhishu(self):
-        return myredis.get_obj(self._get_name())
-    def set(self, zhishu):
-        myredis.set_obj(self._get_name(), zhishu)
-    def delKey(self):
-        myredis.delkey(self._get_name())
-    @staticmethod
-    def clearAll():
-        import fenshi_beta
-        for key in myredis.getKeys():
-            if key.find(fenshi_beta.FenshiBankuaiCache.keyhead)==0:
-                myredis.delkey(key)	
-def getFenshiDfUseRedis(code, start_day, end_day, rule='1min'):
-    """数据更新跑fenshi_cache"""
-    df_fenshi = FenshiCodeCache(code).getBankuaiFenshiZhishu()
-    if df_fenshi is None:
+def getFenshiDf(code, start_day, end_day, rule='1min'):
+    """分时行情(实时模块已独立, 这里直接返回分时数据)"""
+    try:
         df_fenshi = CreateFenshiPd(code, start_day, end_day)
-        if len(df_fenshi)>0:
-            if rule == '1min':
-                df_fenshi = df_fenshi.resample(rule).mean()
-    return df_fenshi    
+    except Exception:
+        df_fenshi = pd.DataFrame([])
+    if df_fenshi is not None and len(df_fenshi) > 0 and rule == '1min':
+        df_fenshi = df_fenshi.resample(rule).mean()
+    return df_fenshi if df_fenshi is not None else pd.DataFrame([])
 
 
-class LiveData:
-    """获取在线数据"""
-    def getHisdat(self, code):
-        """return: df"""
-        #df = getHisdatDataFrameFromRedis(code)
-        key = 'live_h_'+code
-        hisdat = myredis.get_Bin(key)
-        if agl.IsNone(hisdat) or len(hisdat) == 0:
-            return pd.DataFrame([])
-        a = []
-        n = (4+5*4)
-        for i in range(int(len(hisdat)/n)):
-            e = list(struct.unpack("=ifffff", hisdat[n*i:n*(i+1)]))
-            e[0] = StockTime.s_ToStrDate(e[0])
-            a.append(e)
-        df = pd.DataFrame(a)
-        df = df.set_index(df.columns[0])
-        df.index = pd.DatetimeIndex(df.index)
-        df.columns = list('hlocv')
-        df['h'] /= 100.0
-        df['l'] /= 100.0
-        df['o'] /= 100.0
-        df['c'] /= 100.0
-        return df
-    def getFenshi(self, code):
-        """return: df"""
-        key = 'live_f_'+code
-        fenshi = myredis.get_Bin(key)
-        if agl.IsNone(fenshi) or len(fenshi) == 0:
-            return pd.DataFrame([])
-        a = []
-        n = 2+4+2+2+1
-        for i in range(len(fenshi)/n):
-            a.append(struct.unpack("=hfhhb", fenshi[n*i:n*(i+1)]))
-        df = pd.DataFrame(a)
-        df[0] = df[0].map(lambda x: StockTime.s_ToStrTime(int(x), agl.CurDay()))
-        df = df.set_index(df.columns[0])
-        df.index = pd.DatetimeIndex(df.index)
-        df.columns = list('pvdb')
-        df['p'] /= 100.0
-        return df
-    def getFiveMinHisdat(self, code):
-        """return: df col=['hloc']"""
-        key = 'live_h_five_'+code
-        hisdat = myredis.get_Bin(key)
-        if agl.IsNone(hisdat) or len(hisdat) == 0:
-            return pd.DataFrame([])
-        a = []
-        n = (7+4*7)
-        for i in range(int(len(hisdat)/n)):
-            e = list(struct.unpack("=hbbbbbfffffff", hisdat[n*i:n*(i+1)]))
-            #e[0] = stock.StockTime.s_ToStrDate(e[0])
-            if e[1] == 0:   #tdx时间转换为真实时间
-                t = agl.curTime()
-                tdx_t = e[0]
-                e[0] = t.year
-                e[1] = t.month
-                e[2] = t.day
-                e[3], e[4] = StockTime.ToTime(tdx_t)
-                e[5] = 0
-            t = datetime.datetime(e[0],e[1],e[2],e[3],e[4],e[5])
-            a.append([t]+e[6:10])
-        #510050只有当天数据， 从数据库中补充
-        if code == '510050':
-            end_day = agl.CurDay()
-            #国庆等长假因素，需要多后退几天
-            start_day = agl.MyDate.s_Dec(end_day, -20) 
-            df_five = mysql.getFiveHisdat(code, start_day)
-        #a = np.array(a)
-        df = pd.DataFrame(a)
-        df = df.set_index(df.columns[0])
-        df.index = pd.DatetimeIndex(df.index)
-        df.columns = list('hloc')
-        df['h'] /= 100.0
-        df['l'] /= 100.0
-        df['o'] /= 100.0
-        df['c'] /= 100.0
-        if code == '510050':
-            df = pd.concat([ df_five,df])
-        #数据如果太短， 从数据库中补充
-        if len(df)<30:
-            min_day = min(df.index)
-            end_day = agl.MyDate.s_Dec(min_day, -1)
-            start_day = agl.MyDate.s_Dec(end_day, -20)
-            df_five = mysql.getFiveHisdat(code, start_day, end_day)
-            df = pd.concat([df_five, df])
-        return df
-    def getCodes(self):
-        key = 'live_codes'
-        codes = myredis.get_Bin(key)
-        l = len(codes)
-        a = []
-        n = 6
-        for i in range(l//6):
-            a.append(codes[n*i:n*(i+1)])
-        return np.array(a)
-    def getFrameHwnd(self):
-        key = 'autoxd_frame_hwnd'
-        hwnd_frame = myredis.get_Bin(key)
-        hwnd_frame = struct.unpack('=i', hwnd_frame)
-        return hwnd_frame[0]
-
-def calc_bankuai_zhishu(codes, date, end_day, ltgbs):
+def calc_bankuai_zhishu(codes, date, end_day, ltgbs, hisdat_getter=None):
     """计算板块指数
     codes: list 代码
     date: 基准日
@@ -307,7 +242,7 @@ def calc_bankuai_zhishu(codes, date, end_day, ltgbs):
     df_hisdat_cur_code = None
     for i, code in enumerate(codes):
         #print 'calc_bankuai_zhishu ', code
-        df_hisdat = myredis.get_obj(code)
+        df_hisdat = (hisdat_getter or getHisdatDataFrame)(code)
         if df_hisdat is None:
             continue
         df_hisdat = df_hisdat.sort_index()
@@ -389,8 +324,8 @@ class mytest(unittest.TestCase):
             for day in days.to_datetime():
                 day = str(day.date())
                 get_onecode_beta(code, day, pl)
-        df = getHisdatDataFrameFromRedis(code)                
-        df_bk = getHisdatDataFrameFromRedis('手机游戏')
+        df = getHisdatDataFrame(code)                
+        df_bk = getHisdatDataFrame('手机游戏')
         BETA(df['c'], df_bk,pl)
 
     def test_fuquan_multiply(self):
@@ -423,14 +358,13 @@ class mytest(unittest.TestCase):
     def _test_mgsy(self):
         ths = createThs()
         for code in ['002027']:
-            price = getHisdatDataFrameFromRedis(code).iloc[-1]['c']
+            price = getHisdatDataFrame(code).iloc[-1]['c']
             one = ths.createThsOneCode(code, price)
             print(one.get_name(), one.get_mgsy(), one.get_syl())
     def _test_codes(self):
         #print get_codes(myenum.randn,100)
         #for bankuai in createThs().getBankuais():
             #print bankuai
-        myredis.delkey(myredis.enum.KEY_CODES)
         codes = get_codes()
         print(get_codes())
         print(len(codes))
@@ -468,13 +402,6 @@ class mytest(unittest.TestCase):
         #pl.show()
         upper, middle, lower, boll_w = TDX_BOLL2(df_five_hisdat['c'])
         print(boll_w)
-    def _test_livedata(self):
-        code = '300033'
-        print(LiveData().getHisdat(code))
-        print(LiveData().getFiveMinHisdat(code))
-        f=LiveData().getFenshi(code)
-        print(f)
-        print(1)
     def _test_grabths(self):
         code = jx.THCJ
         print(getFenHong(code))
@@ -488,7 +415,7 @@ class mytest(unittest.TestCase):
         df = df[df['code'] == code]
         print(df.iloc[0])
 
-        #price = getHisdatDataFrameFromRedis(code).iloc[-1]['c']
+        #price = getHisdatDataFrame(code).iloc[-1]['c']
         #one = ths.createThsOneCode(code, price=price)
         #one = ths.createThsOneCode(code)
         #ths = THS()
@@ -496,7 +423,7 @@ class mytest(unittest.TestCase):
 
     def _test_history(self):
         code = jx.THS
-        df = myredis.get_obj(code)
+        df = getHisdatDataFrame(code)
         print(df)
     def _test_fenshi_fuquan(self):
         #5-9除权
@@ -505,7 +432,6 @@ class mytest(unittest.TestCase):
         #df = FenshiEx(code, start_day, end_day, True).df
         print(df)
     def _test_Bankuais(self):
-        #myredis.delkey(myredis.enum.KEY_BANKUAIS)
         agl.print_ary(get_bankuais())
         bankuais = filter(lambda x: x.find('360')>=0, get_bankuais())
         agl.print_ary(bankuais)
@@ -527,10 +453,10 @@ class mytest(unittest.TestCase):
     def _test_WhiteHorse(self):
         print(IsWhiteHorse(jx.SWKJ))
     def _test_dump(self):
-        DumpToRedis()
+        dump_hisdat_snapshot()
     def _test_zz(self):
         pl = publish.Publish()
-        closes = getHisdatDataFrameFromRedis(jx.THS)['c']
+        closes = getHisdatDataFrame(jx.THS)['c']
         closes = closes.values[-1000:]
         zz = ZigZag(closes, percent=5)
         print(zz)
@@ -608,7 +534,7 @@ def calc_bankuai_fenshi_zhishu(codes, date, end_day, ltgbs):
     df = pd.DataFrame(index = pd.period_range(date, end_day,freq='1min'))
     for i, code in enumerate(codes):
         #print 'calc_bankuai_zhishu ', code
-        df_fenshi = getFenshiDfUseRedis(code, date, end_day)
+        df_fenshi = getFenshiDf(code, date, end_day)
         if len(df_fenshi) == 0:
             continue
         ltgb = ltgbs[i]
@@ -666,7 +592,7 @@ def summary_bankuai_zhangfu(codes, end_day):
     start_day = agl.MyDate.s_Dec(end_day, -10)
     zhangfus = []
     for code in codes:
-        df_hisdat = getHisdatDataFrameFromRedis(code, start_day, end_day)
+        df_hisdat = getHisdatDataFrame(code, start_day, end_day)
         if len(df_hisdat)>=2:
             zhangfu = ZhengFu(df_hisdat['c'].iloc[-2], df_hisdat['c'].iloc[-1])
             zhangfus.append(zhangfu)
@@ -746,12 +672,12 @@ def get_onecode_beta(code, day, pl=None):
     """计算一个股票与大盘指数之间的beta关系
     return: None or df df.columns=beta,stock,zhishu"""
 #day = '2013-4-1'
-    df = getHisdatDataFrameFromRedis(code, day)
+    df = getHisdatDataFrame(code, day)
     if len(df) == 0:
         return None
     #code_dapan = getDapanCode(code)
-    #df_dp = getHisdatDataFrameFromRedis(code_dapan, day)
-    df_dp = getHisdatDataFrameFromRedis('手机游戏')
+    #df_dp = getHisdatDataFrame(code_dapan, day)
+    df_dp = getHisdatDataFrame('手机游戏')
     return BETA(df['c'], df_dp, pl)
 def calc_fuquan_use_fenhong(df, df_fenhong):
     """前复权(乘法口径, 与通达信/同花顺一致), 日线和5分钟线通用
@@ -913,8 +839,6 @@ def getFiveHisdatDf(code, start_day='', end_day='', method='tdx', path='', is_Tr
         fname += code + '.csv'
         df = pd.read_csv(fname)
         df.index = pd.DatetimeIndex( df[df.columns[0]])
-    if method == 'live':
-        df = LiveData().getFiveMinHisdat(code)
     if method == 'path':
         fname = code + '.csv'
         fname = os.path.join(path, fname)
@@ -1059,7 +983,7 @@ class FenshiEx:
 def CreateFenshiPd(code, start_day='', end_day=''):
     """return: df columns=pvb p为真实价格"""
     db = mysql.createStockDb()
-    df_hisdat = getHisdatDataFrameFromRedis(code, start_day, end_day)
+    df_hisdat = getHisdatDataFrame(code, start_day, end_day)
     datas = []
     df_total = pd.DataFrame([])
     for i in range(len(df_hisdat)):
@@ -1151,38 +1075,6 @@ def FuQuan_Fenshi(df_fenshi, df_hisdat):
             df_fenshi[:day] = df_fenshi[:day] *(1+z)
     return df_fenshi
 
-def DumpToRedis():
-    """把数据放入redis， code为日线，分时会发生out of memory"""
-    ths = createThs()
-    codes = get_codes() 
-    dapan_codes = {myenum.DaPan.shanghai:'上证指数', myenum.DaPan.shengzheng:'深成指数',
-                   myenum.DaPan.zhongxiao:'中小板指', 
-                   myenum.DaPan.chuangyeban:'创业板指', myenum.DaPan.etf:'50ETF'}
-    for dapan_code in dapan_codes.keys():
-        codes.append(dapan_code)
-    for code in pyprind.prog_bar(codes, title='all codes kline dump'):
-        df = mysql.getHisdat(code)
-        #碰到新股没数据
-        if len(df) == 0:
-            continue
-        one = ths.createThsOneCode(code)
-        #复权计算
-        df_fenhong = one.get_fenhong()
-        df = calc_fuquan_use_fenhong(df, df_fenhong)
-        myredis.set_obj(code, df)
-        #记录代码名称供c查询
-        try:
-            if code in dapan_codes.keys():
-                name = dapan_codes[code]
-            else:
-                name = one.get_name()
-            key = code+'_name'
-            myredis.set_str(key, name)
-        except:
-            continue
-
-
-
 datasource_fn = None  #数据函数 fn(code) return df
 class DataSources:
     """生成数据面板, 面板数据选取的例子panel.ix[0].ix['2014-1-2']
@@ -1194,7 +1086,7 @@ class DataSources:
         serial = 3  #废弃
         online = 4  #废弃
         custom = 5  #自定义实现
-    data_mode = datafrom.livedata   #默认值, 影响日线模式
+    data_mode = datafrom.mysql   #默认值, 影响日线模式
     @staticmethod
     def _downloadfile(code, mode=1):
         """mode : 1|0 hisdat|five"""
@@ -1221,10 +1113,8 @@ class DataSources:
         d = {}
         for code in codes:
             if DataSources.data_mode == DataSources.datafrom.mysql:
-                df = getHisdatDataFrameFromRedis(code, start_day, end_day)
+                df = getHisdatDataFrame(code, start_day, end_day)
             else:
-                if DataSources.data_mode == DataSources.datafrom.livedata:
-                    df = LiveData().getHisdat(code)
                 if DataSources.data_mode == DataSources.datafrom.custom:
                     df = datasource_fn(code, 'd')
                 df = df.loc[start_day:end_day]
@@ -1243,8 +1133,6 @@ class DataSources:
             if DataSources.data_mode == DataSources.datafrom.mysql:
                 df = mysql.getFiveHisdat(code, start_day, end_day)
             else:		
-                if DataSources.data_mode == DataSources.datafrom.livedata:
-                    df = LiveData().getFiveMinHisdat(code)
                 if DataSources.data_mode == DataSources.datafrom.custom:
                     df = datasource_fn(code, '5')
             df = df.loc[start_day:end_day]
@@ -1845,13 +1733,13 @@ def df_zhangfu(df):
     #rsi = RSI(closes, 6)
     #print(rsi)
     #ui.DrawTs(pl, rsi)
-#def test_hisdat_redis():
+#def test_hisdat_cache():
     #codes = get_codes(myenum.all)
     #end_day = agl.CurDay()
     ##end_day = '2015-8-16'
     #start_day = agl.MyDate.s_Dec(end_day, -15)    
     #for code in codes:
-        #getHisdatDataFrameFromRedis(code, start_day, end_day)
+        #getHisdatDataFrame(code, start_day, end_day)
 
 #----------------------------------------------------------------------
 def test_fenhong():

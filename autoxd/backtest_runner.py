@@ -194,6 +194,7 @@ class BackTestPolicy:
         df_zhijing['changwei'] = changwei
         if self.mode == self.enum.hisdat_mode:
             df_zhijing.index = df_zhijing.index.map(lambda x: agl.datetime_to_date(x))
+            bars.index = bars.index.map(lambda x: agl.datetime_to_date(x))
         bars = bars.join(df_zhijing)
         bars = bars.fillna(method='pad')
         #同步价格的动态总资产

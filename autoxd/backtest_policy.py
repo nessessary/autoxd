@@ -258,7 +258,7 @@ def MultiProcessRun(cpu, codes, fn_name, mod):
     multi.Map(cpu, mod, fn_name, codes)
     multi.Run()	  
 def test_strategy(codes, strategy_name, cbfn_setparams=None, mode=1, start_day='', end_day='',
-                  datasource_mode=stock.DataSources.datafrom.livedata, datasource_fn=None,
+                  datasource_mode=stock.DataSources.datafrom.mysql, datasource_fn=None,
                   warmup_days=100, fill_mode='close'):
     """strategy_name: str 通过策略名称来构造策略
     cbfn_setparams: callback function 回调函数 fn(strategy) 用该函数来重新设置参数

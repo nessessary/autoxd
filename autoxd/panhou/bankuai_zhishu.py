@@ -5,7 +5,8 @@ import numpy as np
 import pandas as pd
 import pandas.io.sql as psql
 import sys, copy
-from autoxd import stock,agl,mysql,myredis,myenum
+from autoxd import stock,agl,mysql,myenum
+import pickle
 import pyprind
 import thsstockinfo
 from autoxd.MultiSubProcess import MultiSubProcess
@@ -14,23 +15,19 @@ from autoxd.MultiSubProcess import MultiSubProcess
 class enum:
     bankuai_dict = 'bankuai_zhishu.bankuai_dict'
 
-def DumpToRedis():
-    """把数据放入redis， code为日线，分时会发生out of memory"""
+def DumpToCache():
+    """把全市场日线写入本地快照, 板块信息写入本地文件"""
     codes = stock.get_codes() + stock.get_dapan_codes() + stock.get_etf_codes()
-    
-    for code in pyprind.prog_bar(codes, title='all codes kline dump'):
-        df = stock.getHisdatDf(code, method='mysql')
-        #碰到新股没数据
-        if len(df) == 0:
-            continue
-        myredis.set_obj(code, df)
-        
-    DumpBuankaiInfo()
-    
-    return True
-    
+    n = stock.dump_hisdat_snapshot(codes)
+    d = DumpBuankaiInfo()
+    path = stock.cache_path('meta', 'bankuai_dict.pkl')
+    with open(path, 'wb') as f:
+        pickle.dump(d, f, protocol=pickle.HIGHEST_PROTOCOL)
+    print('hisdat %d, bankuai_dict saved: %s' % (n, path))
+    return d
+
 def DumpBuankaiInfo():
-    """记录板块信息到redis"""
+    """记录板块信息"""
     tt = agl.tic_toc()
     
     # dump ths bankuan_dict
@@ -61,28 +58,55 @@ def DumpBuankaiInfo():
         assert (len(bankuai_codes) == len(ltgbs))
         d[bankuai] = (bankuai_codes, ltgbs)
     agl.toc()
-    myredis.set_obj(enum.bankuai_dict, d)
+    return d
     
     
 #1. 创建表， sql保存在docs/db.sql中
 #2. 表字段为name, t, c, v
-def calc(bankuais):
-    """对全部板块做一次指数计算, 并保存到ths_bankuai表中
-    保存到redis的记录包括3部分， 结束日期， 板块列表， 各板块的series
-    全部执行大概要20分钟
+def calc(args):
+    """对全部板块做一次指数计算, 返回每个板块的 series
+    args: (bankuais, d) 或 bankuais; d: bankuai -> (codes, ltgbs)
     """
-    #print('start bankuai zhishu calc')
+    if isinstance(args, tuple) and len(args) == 2:
+        bankuais, d = args
+    else:
+        bankuais = args
+        path = stock.cache_path('meta', 'bankuai_dict.pkl')
+        with open(path, 'rb') as f:
+            d = pickle.load(f)
     end_day = stock.getKlineLastDay()
     date = agl.MyDate.s_Dec(end_day, -700)
-    d = myredis.get_obj(enum.bankuai_dict)
+    rows = []
     for bankuai in pyprind.prog_bar(bankuais, title='bankuai zhishu'):
         bankuai_codes, ltgbs = d[bankuai]
         series = stock.calc_bankuai_zhishu(bankuai_codes, date, end_day, ltgbs)
-        if series.empty:
+        if series is None or series.empty:
             continue
-        myredis.set_obj(bankuai, series)
+        rows.append({'bankuai': bankuai, 'series': series})
+    if not rows:
+        return pd.DataFrame(columns=['bankuai', 'series'])
+    return pd.DataFrame(rows, columns=['bankuai', 'series'])
 
-        
+
+def _save_results(res):
+    """把 calc 返回的板块指数写入本地快照缓存"""
+    if res is None:
+        return 0
+    if isinstance(res, list):
+        if not res:
+            return 0
+        res = pd.concat(res, ignore_index=True)
+    if len(res) == 0:
+        return 0
+    n = 0
+    for _, row in res.iterrows():
+        bankuai = row['bankuai']
+        series = row['series']
+        stock.save_hisdat_cache(str(bankuai), series)
+        n += 1
+    return n
+
+
 def save(df):
     """df to mysql"""
     db = mysql.createStockDb()
@@ -108,26 +132,20 @@ def load():
     print(df)
 
 def run_calc(force=False):
-    """执行指数计算， 放到日线获取后的执行
-
-    每次运行都重新加载数据到 redis(不再使用 gen_data_at_curday 的当天缓存)
-    force: 保留参数兼容 -f, 现在总是强制加载
-    """
-    if myredis.createRedis() is None:
-        raise RuntimeError(
-            'Redis 未运行: 板块指数计算需要 redis, 请运行 run_panhou.bat')
+    """执行板块指数计算, 结果写入本地缓存"""
     a = agl.tic_toc()
-    print("加载数据到redis...")
-    DumpToRedis()
-    d = myredis.get_obj(enum.bankuai_dict)
-    d: dict
+    print("加载数据到本地缓存...")
+    d = DumpToCache()
     bankuais = list(d.keys())
-    cpu_num = 0 if myredis.is_enabled() else 1
+    cpu_num = 0
     if cpu_num == 1:
-        calc(bankuais)
+        res = calc((bankuais, d))
     else:
-        MultiSubProcess.run_fn(calc, bankuais, __file__, cpu_num)
-    
+        res = MultiSubProcess.run_fn(calc, (bankuais, d), __file__, cpu_num)
+    n = _save_results(res)
+    print('bankuai zhishu saved: %d' % n)
+
+
 def main(args):
     #load()
     #save('')

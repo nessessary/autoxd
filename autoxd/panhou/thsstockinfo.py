@@ -1,6 +1,6 @@
 #coding:utf8
 import grabThsWebStockInfo
-from autoxd import agl, myredis, mysql, myenum, ui
+from autoxd import agl, mysql, myenum, ui
 import numpy as np
 import pandas as pd
 #from autoxd.stock import *
@@ -331,12 +331,12 @@ class StockInfoThs:
             print(code, stock.GetCodeName(code), '关联的行业指数')
             print('从', start_day, '开始 到', end_day)
         hy = self.getCodeBankuais(code)
-        df_hisdat = stock.getHisdatDataFrameFromRedis(code, start_day, end_day)
+        df_hisdat = stock.getHisdatDataFrame(code, start_day, end_day)
         df_bankuai = pd.DataFrame(columns=['bankuai', 'beta', 'val'])	#把板块名称和beta值记录起来
         for i, s in enumerate(hy):
             if len(s) == 0:
                 continue
-            df_zhishu = stock.getHisdatDataFrameFromRedis(s, start_day,end_day)
+            df_zhishu = stock.getHisdatDataFrame(s, start_day,end_day)
             #if len(df_zhishu) == 0:
                 #continue
             df = pd.DataFrame([])
@@ -395,7 +395,7 @@ class StockInfoThs:
         return np.average(np.array(df_hy['市盈率动态'], dtype=float)), df_hy
     @staticmethod
     def genCodeNameTbl():
-        """在redis中创建一份代码名称dict"""
+        """获取代码名称表"""
         ths = createThs()
         df = ths.getDf(0)
         df = df[['code', 'name']]
@@ -629,7 +629,7 @@ class StockInfoThs:
             quarter = agl.getQuarter(report_day) #报告期季度
             code = self.getDf(0)['code'].iloc[0]
             try:
-                shizhi = getHisdatDataFrameFromRedis(code, start_day='', end_day='').iloc[-1]['c'] * self.get_zgb()	#市值(亿)
+                shizhi = stock.getHisdatDataFrame(code, start_day='', end_day='').iloc[-1]['c'] * self.get_zgb()	#市值(亿)
                 kou_fei_syl = PE(shizhi, jll/quarter*4)
             except:
                 #新股
@@ -745,22 +745,6 @@ class StockInfoThs:
         d = StockInfoThs.ThsOneCode(d)
         print( d.get_mgsy(), d.get_zgb(), stock.SYL(stock.getHisdatDf(code)['c'][-1], d.get_mgsy()))
 
-g_ths_single_table = None   
-#Warning: 未来需要改进， 一个gaiyao表加载至redis花了20秒，可以考虑使用rpc方式， 基本面全部抛到一个常驻进程里
-class THS(object):
-    """使用redis保存分项表"""
-    def __init__(self):
-        self.df_gaiyao = myredis.createRedisVal(myredis.enum.KEY_THS_GAIYAO, lambda: createThs().getDf(0)).get()
-        #按报告期, 报告期合并了之前季度的数据
-        self.df_jll = myredis.createRedisVal(myredis.enum.KEY_JLL, lambda: createThs().getDf(-4)).get()
-        self.df_year = myredis.createRedisVal(myredis.enum.KEY_YEAR, lambda: createThs().getDf(-3)).get()
-    @staticmethod
-    def getInstance():
-        global g_ths_single_table
-        if g_ths_single_table is None:
-            g_ths_single_table = THS()
-        return g_ths_single_table
-    
 if __name__ == "__main__":
     createThs().calcBankuaiSyl()
     

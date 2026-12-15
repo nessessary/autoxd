@@ -4,13 +4,14 @@
 import traceback
 import numpy as np
 import pandas as pd
-from autoxd import myredis,agl
+from autoxd import agl
 is_allow = False
 key_prefix = 'so._getFunctionArgs.'
+_CACHE = {}
 
 def init():
     #print 'init'
-    myredis.delKeys(key_prefix)
+    _CACHE.clear()
 if is_allow:    
     init()
 def assemble(*args, **kwargs):
@@ -35,9 +36,9 @@ def assemble(*args, **kwargs):
 def _getFunctionArgs(fname, line, fn_name):
     """分析文件文本获取参数表达式"""
     key = key_prefix+agl.MD5(fname+str(line)+fn_name)
-    val = myredis.createRedisVal(key, [])
-    if len(val.get())>0:
-        return val.get()
+    cached = _CACHE.get(key)
+    if cached:
+        return cached
     f = open(fname, 'r')
     s = f.readlines()
     f.close()
@@ -65,7 +66,7 @@ def _getFunctionArgs(fname, line, fn_name):
     #print full_s
     args = full_s.split(',')
     #print args
-    val.set(args)
+    _CACHE[key] = args
     return args
 if __name__ == "__main__":
     assemble(1>2,

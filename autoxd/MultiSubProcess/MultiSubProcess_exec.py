@@ -1,78 +1,76 @@
 #-*- coding:utf-8 -*-
-#把主目录放到路径中， 这样可以支持不同目录中的库
+#把主目录放到路径中， 这样可以支持不同目录中的模块 import
+import importlib.util
 import os
-
-import numpy as np
-import pandas as pd
+import pickle
 import sys
-from autoxd import myredis
-from autoxd.MultiSubProcess import MultiSubProcess
+import traceback
 
 """作为并行的中间跳板"""
-#import wingdbstub
-#wingdbstub.Ensure()
+
+
 def getMainDir():
-    add_path = os.path.dirname(__file__) 
+    add_path = os.path.dirname(__file__)
     add_path = os.path.abspath(add_path)
-    return add_path    
+    return add_path
+
 
 def getImportName(fname):
     bname = os.path.basename(fname)
     module = bname.split('.')[0]
     return module
 
-from sys import path
-def AddPath(spath):
-    """spath : 绝对地址"""
-    #print(spath)
-    mysourcepath = os.path.dirname(spath)
-    if not mysourcepath in path:
-        #print(mysourcepath)
-        path.append(mysourcepath)    
-        
-def main(args):
-    #os.chdir(getMainDir())
-    if len(args)>0:
-        i = int(args[0])
-    else :
-        i = 0
-    #print('arg=',i)
-    pd_task = myredis.get_obj('multi')
-    if pd_task is None:
-        print('redis 中没有任务表(multi): redis 未运行, 或任务已丢失')
-        sys.exit(1)
-    if 0: pd_task = pd.DataFrame
-    #print pd_task.iloc[i]
-    v = tuple(pd_task.iloc[i].tolist()[1:])#去掉task_id
-    #print(v)
-    v += (i,)   #加上task_id
-    fname = v[0]
-    #print('fname=',fname)
+
+def AddPath(fname):
+    """把模块所在目录加入 sys.path"""
+    mysourcepath = os.path.dirname(os.path.abspath(fname))
+    if mysourcepath not in sys.path:
+        sys.path.insert(0, mysourcepath)
+
+
+def load_module(fname):
     AddPath(fname)
     module_name = getImportName(fname)
-    s = 'import %s\n'%(module_name)
-    # 获取import模块名
-    #module.fn
-    s += 'r=%s'%(module_name)
-    s += '.%s(%s)'%(v[1:-1])
-    #print(s)
-    
-    from autoxd.pinyin.myexec import myexec
-    r = myexec(s)
-    
-    #print(type(r))
-    #print('result=',r)
-    #保存结果
+    spec = importlib.util.spec_from_file_location(module_name, fname)
+    if spec is None or spec.loader is None:
+        raise ImportError('cannot load module: %s' % fname)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def main(args):
+    if len(args) < 2:
+        print('usage: MultiSubProcess_exec.py task.pkl result.pkl [error.pkl]')
+        sys.exit(2)
+    task_file = args[0]
+    result_file = args[1]
+    error_file = args[2] if len(args) > 2 else result_file + '.err'
+
     try:
-        myredis.set_obj(MultiSubProcess.getResultName(i), r)
-        #print('save successful.', MultiSubProcess.getResultName(i))
-    except:
-        print("MultiSubProcess result save failed.")
-    #print "end"
-    
+        with open(task_file, 'rb') as f:
+            task = pickle.load(f)
+        fname = task['fname']
+        fn_name = task['fn_name']
+        arg = task['arg']
+
+        module = load_module(fname)
+        fn = getattr(module, fn_name)
+        r = fn(arg)
+
+        with open(result_file, 'wb') as f:
+            pickle.dump(r, f, protocol=pickle.HIGHEST_PROTOCOL)
+    except Exception:
+        tb = traceback.format_exc()
+        print(tb)
+        try:
+            with open(error_file, 'wb') as f:
+                pickle.dump({'traceback': tb}, f, protocol=pickle.HIGHEST_PROTOCOL)
+        except Exception:
+            pass
+        sys.exit(1)
+
+
 if __name__ == "__main__":
-    #try:
-        args = sys.argv[1:]
-        main(args)
-    #except:
-        #main(None)
+    main(sys.argv[1:])

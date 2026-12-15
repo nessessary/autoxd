@@ -6,7 +6,7 @@
 
 from autoxd.pinyin import stock_pinyin3 as jx
 from autoxd import stock
-from autoxd.warp_pytdx import getHisdat, getFive, create as create_tdx
+from autoxd.warp_pytdx import getHisdat, create as create_tdx
 from autoxd import mysql
 #from progressbar import ProgressBar
 from tqdm import tqdm
@@ -14,7 +14,6 @@ import time
 from autoxd.agl import DateDec, CurDay
 from autoxd import agl
 import pandas as pd
-from autoxd import myredis
 from datetime import datetime
 
 def is_valid_date(str_date):
@@ -104,43 +103,6 @@ def test_is_valid_date():
     print(is_valid_date('2019-1-1'))
     print(is_valid_date('0000-00-00'))
     print(is_valid_date('2569-06-20'))
-    
-def redun_getfive(code):
-    for i in range(3):
-        try:
-            return getFive(code)
-        except:
-            continue
-    return pd.DataFrame([])
-
-def get_five_to_mysql():
-    """下载全部5分钟线, 支持断点续传"""
-    key = myredis.gen_keyname(__file__, get_five_to_mysql)
-    codes2 = myredis.createRedisVal(key, []).get()
-    codes2:list
-    codes3 = codes2
-    codes = stock.get_codes()
-    total = len(codes)
-    pbar = tqdm(total=total)
-    for i, code in enumerate(codes):
-        pbar.update(i+1)      
-        if code not in codes2:
-            df = redun_getfive(code)
-            for index , row in df.iterrows():
-                date = str(index)
-                o = row["o"]
-                h = row["h"]
-                l = row["l"]
-                c = row["c"]
-                v = row["v"]
-                if is_valid_datetime(date) and c > 0:
-                    try:
-                        mysql.putFiveHisdatRow(code, date, o, h, l, c, v)
-                    except:
-                        pass
-            codes3.append(code)
-            myredis.set_obj(key, codes3)
-    myredis.delkey(key)
     
 if __name__ == "__main__":
     

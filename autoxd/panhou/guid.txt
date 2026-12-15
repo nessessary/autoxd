@@ -1,4 +1,4 @@
-说明：redis 由 run_panhou.bat 自动启动/关闭
+说明：缓存写入 autoxd\panhou\datas\cache
 
 1. 打开通达信，导出全部A股/沪港通（txt，不是excel），以及自选股导出
 2. python read_tdxcodes.py -> 直接写入上层 autoxd\datas\tdx_codes.csv / tdx_gan_codes.csv
@@ -8,5 +8,5 @@
 4. python gen_stock_pinyin.py -> 直接写入上层 autoxd\pinyin\stock_pinyin3.py
 5. python fenhong.py -> 直接写入上层 autoxd\datas\fenhong.csv / astockchange.csv
 6. python after_hours_hisdat.py
-7. run_panhou.bat（盘后分析/板块指数；加 keep 参数保留 redis，方便重复跑 test_four_avg.py）
+7. run_panhou.bat（盘后分析/板块指数；本地缓存可复用，直接重跑 test_four_avg.py 即可）
 8. 测试 autoxd 策略

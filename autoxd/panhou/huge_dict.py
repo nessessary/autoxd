@@ -38,7 +38,7 @@ class huge_dict:
             self._read()
         return self.d
     def _read(self):
-        """从redis中读取数据"""
+        """从本地文件读取数据"""
         #读表名
         path = self.dir_path + 'table_names.df'
         table_names = pd.read_pickle(path).values.T[0]
@@ -46,7 +46,7 @@ class huge_dict:
             path = self.dir_path + str(i) + '.df'
             self.d[table_name] = pd.read_pickle(path)
     def _write(self):
-        """分表写入redis"""
+        """分表写入本地文件"""
         #先写表名
         table_names = list(self.d.keys())
         path = self.dir_path + 'table_names.df'

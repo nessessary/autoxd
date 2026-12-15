@@ -8,7 +8,7 @@
 """基于成本交易"""
 import sys
 from autoxd.strategy import boll_fencang
-from autoxd import myredis, agl, stock, backtest_policy, ui,account as ac, sign_observation as so
+from autoxd import agl, stock, backtest_policy, ui,account as ac, sign_observation as so
 from autoxd.pinyin import stock_pinyin3 as jx
 from autoxd.backtest_runner import BackTestPolicy
 #import tushare as ts
@@ -263,8 +263,6 @@ def Run(codes, task_id=0):
 
 def main_run():        
     cpu_num = 2
-    if myredis.createRedis() is None:
-        cpu_num = 1
     codes = stock.get_codes(n=cpu_num)
     #agl.startDebug()
     #if agl.IsDebug():

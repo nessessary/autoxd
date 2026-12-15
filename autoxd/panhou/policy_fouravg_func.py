@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import os, pickle
 import sys,profile, datetime,time,dateutil,pyh,pyprind,warnings,charade,shutil, copy
-from autoxd import stock,agl,ui, myenum,mysql, myredis
+from autoxd import stock,agl,ui, myenum,mysql
 import geometry
 from autoxd.pypublish import policy_report
 import pylab as pl
@@ -80,9 +80,11 @@ def _calc_fours(args):
     slice_dir = args[3] if len(args) > 3 else None
     if type(df) == list:
         n, m = df[0], df[-1]
-        df = myredis.get_obj(enum.gaiyao_key)
+        gaiyao_path = os.path.join(slice_dir, 'gaiyao.pkl')
+        with open(gaiyao_path, 'rb') as f:
+            df_all = pickle.load(f)
         #索引是位置(0..len-1), 用iloc避免过滤后索引不连续导致切片错误
-        df = df.iloc[n:m+1]
+        df = df_all.iloc[n:m+1]
     ths = None if slice_dir else thsstockinfo.createThs()
     fours = []
     four_historys = []
@@ -100,7 +102,7 @@ def _calc_fours(args):
         peg = -1
         chip_price_ratio = 0.5
         
-        df_code = stock.getHisdatDataFrameFromRedis(code)
+        df_code = stock.getHisdatDataFrame(code)
         if len(df_code) >0:
             if slice_dir:
                 path = os.path.join(slice_dir, str(code) + '.pickle')
@@ -168,9 +170,6 @@ def _calc_fours(args):
 class WatchFours:
     def __init__(self, is_show_in_webbrowser=False, four_history_day=10):
         """是否直接显示到浏览器上， 否则需要手动去固定目录打开"""
-        if myredis.createRedis() is None:
-            raise RuntimeError(
-                'Redis 未运行: 盘后分析需要 redis 中的日线数据, 请运行 run_panhou.bat')
         self.pl = None
         agl.tic()
         self.ths = thsstockinfo.createThs()
@@ -190,13 +189,19 @@ class WatchFours:
         df: 先调用filter_df过滤一下df， 选择需要处理的code, 概要表
         return : df"""
         
-        key = "calcfours"
-        df1 = myredis.get_obj(key)
+        cache_file = stock.cache_path('calcfours_%s.pkl' % agl.CurDay())
+        df1 = None
+        if os.path.isfile(cache_file):
+            try:
+                with open(cache_file, 'rb') as f:
+                    df1 = pickle.load(f)
+            except Exception:
+                df1 = None
         if isinstance(df1, tuple) and len(df1) == 2:
             df, d = df1
             #忽略之前失败运行缓存的空结果
             if d == agl.CurDay() and len(df) > 0 and 'name' in df.columns:
-                print('use redis four df')
+                print('use local four cache')
                 return df
         n_rows = len(df)
         cpu_num = _get_worker_num()
@@ -210,6 +215,8 @@ class WatchFours:
             shutil.rmtree(slice_dir, ignore_errors=True)
             try:
                 self.ths.dumpCodeSlices(df['code'].tolist(), SLICE_TABLE_IDS, slice_dir)
+                with open(os.path.join(slice_dir, 'gaiyao.pkl'), 'wb') as f:
+                    pickle.dump(df, f, protocol=pickle.HIGHEST_PROTOCOL)
                 df, = MultiSubProcess.run_fn(_calc_fours,
                         (indexs, self.four_history_day, self.days, slice_dir), __file__, cpu_num)
             finally:
@@ -218,11 +225,12 @@ class WatchFours:
         if df is None or len(df) != n_rows or 'name' not in df.columns:
             raise RuntimeError('four计算失败: 期望%d行, 实际%s行, 子进程可能异常退出'
                                % (n_rows, 0 if df is None else len(df)))
-        #redis里没有日线时four全为nan, 不能缓存, 否则当天都会拿到无效结果
+        #本地缓存里没有日线时four全为nan, 不能缓存, 否则当天都会拿到无效结果
         if df['four'].isna().all():
-            raise RuntimeError('redis中没有日线数据(hisdat), 请先运行: python bankuai_zhishu.py -f')
+            raise RuntimeError('本地缓存中没有日线数据(hisdat), 请先运行: python bankuai_zhishu.py -f')
             
-        myredis.set_obj(key, (df, agl.CurDay()))
+        with open(cache_file, 'wb') as f:
+            pickle.dump((df, agl.CurDay()), f, protocol=pickle.HIGHEST_PROTOCOL)
         return df
 
     def _resort_df(self, df):
@@ -265,12 +273,10 @@ class WatchFours:
         if self.bJustCYB:
             df = df[df['code'].map(lambda x: x[0]=='3')]        
 
-        myredis.set_obj(enum.gaiyao_key, df) #for multi process
         #df = df[:200]
         df = self._calcFours(df)
         self.df_techs = df
         print(t)
-        myredis.delkey(enum.gaiyao_key)
         self.ths.calcBankuaiSyl()
 
         return copy.deepcopy(self.df_techs)
@@ -342,7 +348,7 @@ class WatchFours:
         bar = pyprind.ProgBar(len(df), title='report')
         for i, code in enumerate(df['code']):
             bar.update()
-            df_code = stock.getHisdatDataFrameFromRedis(code)
+            df_code = stock.getHisdatDataFrame(code)
             #行业平均市盈率
             #hy_syl = getHySylString( df.iloc[i] )
             #hy_syls.append(hy_syl)	    
@@ -427,7 +433,7 @@ class WatchFours:
                 jll = agl.StrToFloat(df_report_jll.iloc[0]) / myenum.YI
             
             kou_fei_syl = np.nan
-            shizhi = stock.getHisdatDataFrameFromRedis(code, start_day='', end_day='').iloc[-1]['c'] * one.get_zgb()	#市值(亿)
+            shizhi = stock.getHisdatDataFrame(code, start_day='', end_day='').iloc[-1]['c'] * one.get_zgb()	#市值(亿)
             if len(one.d['财务主要指标_汇报期']) > 0:
                 report_day = pd.to_datetime(one.d['财务主要指标_汇报期'].index[0])
                 quarter = agl.getQuarter(report_day) #报告期季度
@@ -450,13 +456,13 @@ class WatchFours:
                     print(code)
                 df_code = stock.GuiYiHua(df_code)
                 bank_code = stock.getMainBanCode(code)
-                df_dp = stock.getHisdatDataFrameFromRedis(bank_code)
+                df_dp = stock.getHisdatDataFrame(bank_code)
                 df_dp = df_dp.sort_index()
                 df_dp = stock.BETA(df_code['c'], df_dp['c'])
                 df_dp = df_dp['zhishu']
                 beta, bankuai_name, df_zhangfu_summary = \
                     self.ths.analyze_bankuai_beta(code, start_day='', end_day='')
-                df_bankuai = stock.getHisdatDataFrameFromRedis(bankuai_name)
+                df_bankuai = stock.getHisdatDataFrame(bankuai_name)
                 assert(len(df_code)>0)
                 df_bankuai = stock.BETA(df_code['c'], df_bankuai)
                 df_bankuai = df_bankuai['zhishu']
@@ -537,7 +543,7 @@ def test_guben_change():
         if len(df) == 0:
             print(code)
             one = ths.createThsOneCode(code)
-            df_hq = stock.getHisdatDataFrameFromRedis(code)
+            df_hq = stock.getHisdatDataFrame(code)
             df = modify_gubenchange(df_hq, code, one)            
             print(df)
         

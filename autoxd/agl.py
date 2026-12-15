@@ -7,7 +7,7 @@
 import os
 import numpy as np
 import pandas as pd
-from autoxd import myenum,myredis
+from autoxd import myenum
 import sys,pickle,random,shutil, urllib, dateutil, logging, charade, zipfile, re, math,time, datetime,gzip
 import _pickle as cPickle
 from PIL import Image
@@ -352,13 +352,10 @@ def combin_cur_dir(sub_dir):
     sub_dir: 当前执行文件下的子目录, 前面不带/
     return: 绝对路径
     """
-    key = myredis.gen_keyname(__file__, combin_cur_dir)
     enter_file = sys.argv[0]
     root_dir = os.path.dirname(os.path.abspath(enter_file))
-    if root_dir.lower().find('multisubprocess')>=0:
-        root_dir = myredis.get_obj(key)
-    else:
-        myredis.set_obj(key, root_dir)
+    if root_dir.lower().find('multisubprocess') >= 0:
+        root_dir = os.environ.get('AUTOXD_ROOT_DIR') or os.getcwd()
     return root_dir + '/' + sub_dir
 
 def createDir(dir_path):
@@ -764,6 +761,9 @@ def count_char():
             count += 1
     print(count)
 
+_POST_TASK_LAST = {}
+
+
 def PostTask(fn, t, reset=False):
     """每隔t秒执行一次fn
     主要是防止交易接口被短期内多次调用， 造成系统异常
@@ -771,17 +771,17 @@ def PostTask(fn, t, reset=False):
     t : 秒
     reset: 重置时间, 立刻执行
     """
-    key = 'posttask_'+fn.func_name
+    key = 'posttask_' + str(getattr(fn, '__name__', fn))
     cur_t = curTime()
     if reset:
-        myredis.delkey(key)
-    pre_t = myredis.get_obj(key)
-    if pre_t == None:
+        _POST_TASK_LAST.pop(key, None)
+    pre_t = _POST_TASK_LAST.get(key)
+    if pre_t is None:
         pre_t = cur_t - datetime.timedelta(seconds=t+1)
 
     if cur_t - pre_t > datetime.timedelta(seconds=t):
         fn()
-        myredis.set_obj(key, cur_t)
+        _POST_TASK_LAST[key] = cur_t
 class TimeDelta:
     @staticmethod
     def FromMinutes(minutes):

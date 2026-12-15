@@ -5,10 +5,11 @@ import os
 import numpy as np
 import pandas as pd
 import sys, shutil
-from autoxd import stock, myredis, agl, ui
+from autoxd import stock, agl, ui
 import time
 import thsstockinfo
 import pypinyin
+import json
 """取股票简拼列表"""
 
 
@@ -19,6 +20,25 @@ PANHOU_DIR = os.path.dirname(os.path.abspath(__file__))
 AUTOXD_DIR = os.path.abspath(os.path.join(PANHOU_DIR, '..'))
 DATA_DIR = os.path.join(AUTOXD_DIR, 'datas')
 PINYIN_PATH = os.path.join(AUTOXD_DIR, 'pinyin', 'stock_pinyin3.py')
+CACHE_DIR = os.path.join(PANHOU_DIR, 'datas', 'cache')
+PINYIN_PROGRESS_PATH = os.path.join(CACHE_DIR, 'pinyin_progress.json')
+PINYIN_RESULT_PATH = os.path.join(CACHE_DIR, 'pinyin_result.json')
+
+
+def _load_json(path, default):
+    if not os.path.isfile(path):
+        return default
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def _save_json(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
 
 def downhtml(url):
     """经常会卡死"""
@@ -44,27 +64,20 @@ def confirm_down(url):
             time.sleep(1)
             print('down error')
 key = 'pyjx'
+
+
 def savePyjx():
-    """因为经常下载到一半卡死， 把中间结果保存起来; 卡死的话ctrl+c重新开始"""
-    finish_key = 'gen_stockpin_finish'
-    key_head = 'gen_stockpin_'
-    bFinish = myredis.get_obj(finish_key)
-    if bFinish is None:
-        bFinish = False
-    if bFinish:
+    """下载股票简拼, 进度保存在本地 json, Ctrl+C 后可继续"""
+    progress = _load_json(PINYIN_PROGRESS_PATH, {'finished': False, 'items': {}})
+    if progress.get('finished'):
         print("clear cache and restart...")
-        #清除缓存重新开始
-        myredis.delKeys(key_head)
-        
+        progress = {'finished': False, 'items': {}}
+    items = progress.get('items', {})
+
     d = {}
-    #codes = ['600100','002752']
     codes = list(stock.get_codes(stock.myenum.all)) + list(stock.get_gan_codes())
-    #codes = list(stock.get_gan_codes())
-    #assert ('002280' in codes)
-    #codes = ['002280']
-    for code in codes:
-        cur_key = key_head+code
-        cur_d = myredis.get_obj(cur_key)
+    for i, code in enumerate(codes):
+        cur_d = items.get(code)
         if cur_d is None:
             url = 'http://suggest.eastmoney.com/suggest/default.aspx?name=sData&input='+code
             result = confirm_down(url)
@@ -87,28 +100,31 @@ def savePyjx():
                         print(code, old_name,'=>', name, pyjx)
                     pyjx = pyjx.replace('-','_')
                     d[code] = pyjx
-                    myredis.set_obj(cur_key, pyjx)
+                    items[code] = pyjx
                     break
                 if a[2] == '21' and len(code)==5:   #hk
                     pyjx = a[3]
                     d[code] = pyjx
-                    myredis.set_obj(cur_key, pyjx)
+                    items[code] = pyjx
                     break
+            if (i + 1) % 20 == 0:
+                progress['items'] = items
+                _save_json(PINYIN_PROGRESS_PATH, progress)
         else:
             d[code] = cur_d
-    myredis.set_obj(key, d)
-    myredis.set_obj(finish_key, True)
+    progress['items'] = items
+    progress['finished'] = True
+    _save_json(PINYIN_PROGRESS_PATH, progress)
+    _save_json(PINYIN_RESULT_PATH, d)
     print("net grab finished.")
     return d
 
 #savePyjx()
-#print myredis.get_obj('pyjx')
 #from pypinyin import lazy_pinyin
 #def getPyjx(code):
     #v = ''.join([ x[0] for x in lazy_pinyin(stock.GetCodeName(code).decode('utf8'))])
     #return v.upper()
 #def check():
-    #pyjxs = myredis.get_obj('pyjx')
     #for key in pyjxs.keys():
         #pinyin = getPyjx(key)
         #if pinyin != pyjxs[key]:
@@ -121,7 +137,7 @@ def createPinYinFile():
     global key
     fname = "stock_pinyin.py"
     content = 'from enum import Enum\n'
-    d = myredis.get_obj(key)
+    d = _load_json(PINYIN_RESULT_PATH, {})
     print(len(list(d.keys())))
     print(len(np.unique(d.values())))
     a = np.array(d.values())
@@ -202,7 +218,7 @@ def createPinYinFileAt3(d=None):
     #获取数据
     global key
     if d is None:
-        d = myredis.get_obj(key)
+        d = _load_json(PINYIN_RESULT_PATH, {})
     if not d:
         raise RuntimeError('没有拼音数据, 请先运行 savePyjx()')
     print(len(d.keys()))

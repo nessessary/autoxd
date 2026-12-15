@@ -2,7 +2,7 @@
 
 from autoxd import warp_pytdx as tdx
 from autoxd.pinyin import stock_pinyin3 as jx
-from autoxd import stock, myredis, agl
+from autoxd import stock, agl
 from autoxd import sign_observation as so
 try:
     from win32com import client

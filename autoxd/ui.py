@@ -544,9 +544,9 @@ def drawKline(pl, df_code, df_dp=None, df_bk=None, title=None, df_syl=None, lege
 def test_drawKline():
     from autoxd import stock
     code, start_day, end_day = '600100','',''
-    df = stock.getHisdatDataFrameFromRedis(code, '', '')
+    df = stock.getHisdatDataFrame(code, '', '')
     code = stock.getDapanCode(code)
-    df_dp = stock.getHisdatDataFrameFromRedis(code, start_day, end_day)
+    df_dp = stock.getHisdatDataFrame(code, start_day, end_day)
     drawKline(pl, df_code=df, df_dp=df_dp)
 def drawBeta(pl, df, title):
     if 0: pl = plt
@@ -789,7 +789,7 @@ class MyTest(unittest.TestSuite):
         from autoxd import stock
         code = '300059'
         date = ['2016-1-1','2016-3-1']
-        fenshi = stock.getFenshiDfUseRedis(code, date[0],date[1])
+        fenshi = stock.getFenshiDf(code, date[0],date[1])
         print(fenshi)
         DrawTs(pl, ts=fenshi['p'])
     def _test_DrawZZ(self):
@@ -799,7 +799,7 @@ class MyTest(unittest.TestSuite):
         closes = df_five_hisdat['c'][-500:]
         zz = stock.ZigZag(closes,percent=1)
         DrawDvsAndZZ(pl, closes, zz)
-        #df = stock.getHisdatDataFrameFromRedis(code)
+        #df = stock.getHisdatDataFrame(code)
         #closes = df['c']
         #zz = stock.ZigZag(closes,percent=1)
         #DrawDvsAndZZ(pl, closes, zz)
@@ -810,7 +810,7 @@ class MyTest(unittest.TestSuite):
         from autoxd import stock
         code = jx.ZCKJ.b
         start_day = '2017-8-25'
-        #df = stock.getHisdatDataFrameFromRedis(code, start_day)
+        #df = stock.getHisdatDataFrame(code, start_day)
         df = stock.getFiveHisdatDf(code, start_day=start_day, method='tdx')
         import account
         account = account.LocalAcount(account.BackTesting())
@@ -835,7 +835,7 @@ class MyTest(unittest.TestSuite):
     def _test_drawKlin(self):
         from autoxd import stock
         code = jx.THS
-        df = stock.getHisdatDataFrameFromRedis(code)
+        df = stock.getHisdatDataFrame(code)
         drawKline(pl, df, legend2=['成交量'])
     def test_parllelbar(self):
         df = pd.DataFrame([[1, 2, 3], [2, 3, 4]])
@@ -851,7 +851,7 @@ class MyTest(unittest.TestSuite):
         df = df[-100:]
         drawKlineUseDf(pl, df)
     
-        df = stock.getHisdatDataFrameFromRedis(code)
+        df = stock.getHisdatDataFrame(code)
         drawKlineUseDf(pl, df, None, 120)
     
         pl.publish()

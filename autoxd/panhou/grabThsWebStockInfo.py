@@ -14,7 +14,7 @@ else:
     import StringIO
 
 from bs4 import BeautifulSoup
-from autoxd import myenum,stock,agl,myredis
+from autoxd import myenum,stock,agl
 import json,zipfile,pyprind
 from autoxd.pinyin import stock_pinyin3 as jx
 import unittest
@@ -832,7 +832,6 @@ def ReDownloadAllDatas():
 
     #不能直接在这里做dump， 否则报内存错误， 单独在一个进程里跑createThs    
     #删除F10相关
-    myredis.delKeys('stock.')
 
 def grab_i_wencai(url):
     """导出i问财里的code"""
