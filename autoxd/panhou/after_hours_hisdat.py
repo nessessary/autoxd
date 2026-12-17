@@ -1,7 +1,6 @@
 #coding:utf8
 
-"""用pytdx下载日线， 并插入mysql， 盘后维护，替换之前的c实现
-添加5分钟下载
+"""用pytdx下载日线， 并插入SQLite， 盘后维护，替换之前的c实现
 """
 
 from autoxd.pinyin import stock_pinyin3 as jx

@@ -515,9 +515,13 @@ def GetIntWeiShu(v):
 def DateEq(d1,d2):
     """判断两字符串日期是否相等, return : bool"""
     if isinstance(d1, str):
-        d1 = dateutil.parser.parse(d1)
+        d1 = dateutil.parser.parse(d1).date()
+    elif isinstance(d1, datetime.datetime):
+        d1 = d1.date()
     if isinstance(d2, str):
-        d2 = dateutil.parser.parse(d2)
+        d2 = dateutil.parser.parse(d2).date()
+    elif isinstance(d2, datetime.datetime):
+        d2 = d2.date()
     return d1 == d2
 def Eq(price1, price2):
     delta = int(price2*0.1)*0.01+0.01
@@ -1144,8 +1148,9 @@ def ClustMatrix(n, m):
     return result, result[max_index, 1]
 
 def MD5(s):
-    import hashlib   
-
+    import hashlib
+    if isinstance(s, str):
+        s = s.encode('utf-8')
     m2 = hashlib.md5()   
     m2.update(s)   
     return m2.hexdigest()       

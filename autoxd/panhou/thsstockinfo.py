@@ -224,7 +224,7 @@ class StockInfoThs:
         """获取平均市盈率表中的行业市盈率 return: float"""
         df = self.getPjSylTable()
         #return df[df['行业及概念'] == hy]['低位聚类市盈率'].get_values()[0]
-        return df[df['行业及概念'] == hy]['最小扣非市盈率'].get_values()[0]
+        return df[df['行业及概念'] == hy]['最小扣非市盈率'].iloc[0]
     def size(self):
         return len(self.d.keys())
     def getDf_Code(self, table_id, code):

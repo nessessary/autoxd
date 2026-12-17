@@ -255,8 +255,11 @@ def MultiProcessRun(cpu, codes, fn_name, mod):
     assert(cpu>1)
     from autoxd.MultiSubProcess import MultiSubProcess
     multi = MultiSubProcess.MultiSubProcess()
-    multi.Map(cpu, mod, fn_name, codes)
-    multi.Run()	  
+    try:
+        multi.Map(cpu, mod, fn_name, codes)
+        multi.Run()
+    finally:
+        multi._Clear()	  
 def test_strategy(codes, strategy_name, cbfn_setparams=None, mode=1, start_day='', end_day='',
                   datasource_mode=stock.DataSources.datafrom.mysql, datasource_fn=None,
                   warmup_days=100, fill_mode='close'):

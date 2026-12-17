@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import os, pickle
 import sys,profile, datetime,time,dateutil,pyh,pyprind,warnings,charade,shutil, copy
-from autoxd import stock,agl,ui, myenum,mysql
+from autoxd import stock,agl,ui, myenum
 import geometry
 from autoxd.pypublish import policy_report
 import pylab as pl
@@ -217,7 +217,7 @@ class WatchFours:
                 self.ths.dumpCodeSlices(df['code'].tolist(), SLICE_TABLE_IDS, slice_dir)
                 with open(os.path.join(slice_dir, 'gaiyao.pkl'), 'wb') as f:
                     pickle.dump(df, f, protocol=pickle.HIGHEST_PROTOCOL)
-                df, = MultiSubProcess.run_fn(_calc_fours,
+                df = MultiSubProcess.run_fn(_calc_fours,
                         (indexs, self.four_history_day, self.days, slice_dir), __file__, cpu_num)
             finally:
                 shutil.rmtree(slice_dir, ignore_errors=True)

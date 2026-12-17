@@ -3,9 +3,8 @@
 import os
 import numpy as np
 import pandas as pd
-import pandas.io.sql as psql
 import sys, copy
-from autoxd import stock,agl,mysql,myenum
+from autoxd import stock,agl,myenum
 import pickle
 import pyprind
 import thsstockinfo
@@ -106,30 +105,6 @@ def _save_results(res):
         n += 1
     return n
 
-
-def save(df):
-    """df to mysql"""
-    db = mysql.createStockDb()
-    #sql.write_frame(df, 'ths_bankuai', mysql.createStockDb().conn)
-    for i in range(len(df)):
-        n,t,c,v = 'askdf', '2014-1-2',30,30
-        c,n,t,v = df.iloc[i]
-        t = str(t).split(' ')[0]
-        n = agl.convert(n)
-        n = n.encode('gbk')
-        query = 'insert into ths_bankuai values("","%s", "%s", "%f", "%f")'%(n,t,c,v)
-        print(query)
-        try:
-            db.ExecSql(query)
-        except:
-            print('duplicate')
-    db.ExecSql('commit')
-    
-def load():
-    """从数据库读取板块指数 return: df"""
-    sql = 'select * from zljk limit 10'
-    df = psql.frame_query(sql, mysql.createStockDb().conn)
-    print(df)
 
 def run_calc(force=False):
     """执行板块指数计算, 结果写入本地缓存"""

@@ -371,7 +371,7 @@ class mytest(unittest.TestCase):
         print(len(mysql.get_codes()))
     def _test_adx(self):
         code = '300033'
-        df_five_hisdat = mysql.getFiveHisdat(code, start_day='2017-6-14')
+        df_five_hisdat = getFiveHisdatDf(code, method='tdx')
         #df_five_hisdat = pd.read_csv('../test.csv')
         df_five_hisdat = df_five_hisdat.sort_index()
         #agl.print_df(df_five_hisdat)
@@ -678,7 +678,9 @@ def get_onecode_beta(code, day, pl=None):
     #code_dapan = getDapanCode(code)
     #df_dp = getHisdatDataFrame(code_dapan, day)
     df_dp = getHisdatDataFrame('手机游戏')
-    return BETA(df['c'], df_dp, pl)
+    if len(df_dp) == 0:
+        return None
+    return BETA(df['c'], df_dp['c'], pl)
 def calc_fuquan_use_fenhong(df, df_fenhong):
     """前复权(乘法口径, 与通达信/同花顺一致), 日线和5分钟线通用
     除权日前一根bar的收盘价 pc, 除权参考价 pre = (pc - 派现/10 + 配股/10*配股价) / (1 + 送转/10 + 配股/10),
@@ -828,10 +830,8 @@ def getHisdatDf(code, start_day='',end_day='',is_fuquan=True, method='tdx' , is_
 
 def getFiveHisdatDf(code, start_day='', end_day='', method='tdx', path='', is_Trunover=False):
     """tdx五分钟 的vol是日线的100倍
-    method: mysql , tdx, local, path
+    method: tdx, local, path (5分钟行情不再存数据库, 统一走TDX直连)
     return: df col('ohlcu')"""
-    if method == 'mysql':
-        df = mysql.getFiveHisdat(code,start_day,end_day)
     if method == 'tdx':
         df = tdx.getFive(code)
     if method == 'local':
@@ -1082,7 +1082,6 @@ class DataSources:
     class datafrom:
         """enum"""
         mysql = 1   #保留
-        livedata = 2
         serial = 3  #废弃
         online = 4  #废弃
         custom = 5  #自定义实现
@@ -1131,7 +1130,7 @@ class DataSources:
         d = {}
         for code in codes:
             if DataSources.data_mode == DataSources.datafrom.mysql:
-                df = mysql.getFiveHisdat(code, start_day, end_day)
+                df = getFiveHisdatDf(code, start_day, end_day, method='tdx')
             else:		
                 if DataSources.data_mode == DataSources.datafrom.custom:
                     df = datasource_fn(code, '5')
@@ -1576,55 +1575,97 @@ def calc_CAGR(jll:pd.Series):
     #r = jll.apply(lambda x: (x-first_val)/first_val)
     #r = r/range(len(jll))
     #print(r)
-    return r[-1]
+    return r.iloc[-1]
 
 def calc_PEG(pe:float, cagr:float):
     """一般 在1到2之间， 越小越好"""
     cagr = cagr * 100
     peg = pe / cagr
     return peg
-def calcChips(df:pd.DataFrame, n=0.01, m=1, k=1):
-    """计算筹码分布, 筹码分布计算是一个模拟过程， 为了简便及提高计算速度， 这里使用一种作者自己想的方法。
-	过程如下，从后向前遍历日k线， 填充换手率到筹码表， 每个填充的换手率按顺序消减，消减比例是线性的，
-        比如第二个换手率为v*0.98, 第三个为v*0.96..., 第j个为v*(1-2n*j) n=0.01
-	当筹码填充到100%后既不再填充， 忽略掉后面的计算.
-    df: 日k, 成交量必须转换为换手率
-    n: 削减的线性基数
-    m: 削减的线性系数
-    return: df [price, chip]
-    """
-    assert (np.min(df['v']) < 100)  #确认转换 为换手率了
-    
-    df = df.sort_index(ascending=False)
-    max_price = agl.float_to_2(df['c'].max())   # for plot align
-    min_price = agl.float_to_2(df['c'].min())
-    df_chips = pd.DataFrame( [[max_price, 0.0001],[min_price, 0.0001]] )
-    j = 0
-    for i, row in df.iterrows():
-        close = agl.float_to_2(row['c'])
-        v = row['v'] /100
-        x = 1-m*(j*n)
-        if x < 0.1:
-            x = 0.1
-        #print(x)
-        v *= x
-        if close in df_chips[0]:
-            v_pre = df_chips[df_chips[0]==close][1]
-            df_chips.loc[df_chips[0]==close, 1] = v+v_pre
-        else:
-            df_chips = agl.df_concat(df_chips, [close, v])
-        
-        chip_total_turnover = df_chips[1].sum()
-        if chip_total_turnover > 1:
-            break
+def calcChips(df: pd.DataFrame, n=0.01, m=1, k=1):
+    """按通达信 WINNER/筹码分布逻辑计算筹码分布。
 
-        if j%k==0:
-            j += 1
-    
-    df_chips[0] = df_chips[0].astype(float)
-    df_chips = df_chips.sort_values(by=0, ascending=False)
-    df_chips.index = range(len(df_chips))
-    return df_chips
+    与通达信 TCalc.dll 中 WINNER(0x10020480) 的实现保持一致：
+    1. 旧筹码每天按换手率衰减：A *= (1 - 换手率)
+    2. 当日新增筹码价格档位为 0.01 元：
+       idx(price) = floor(price * 100 + 0.503)
+       L0 = floor(100 * min(low) + 1.503)
+       U0 = floor(100 * max(high) - 0.497)
+    3. 当日新增筹码在 [low, high] 对应档位内按中点为峰的三角形分布；
+       中点为 floor((lo + hi) / 2 + 0.503)。
+
+    df: 日K，包含 h/l/c/v，v 为换手率百分数（例如 2.5 表示 2.5%）
+    n/m/k: 兼容旧接口，已不再使用
+    return: DataFrame 列 [price, chip]，price 降序，chip 合计为 1
+    """
+    empty = pd.DataFrame(columns=[0, 1])
+    if df is None or len(df) == 0:
+        return empty
+
+    data = df[['h', 'l', 'c', 'v']].apply(pd.to_numeric, errors='coerce')
+    data = data.dropna(subset=['h', 'l', 'c'])
+    if len(data) == 0:
+        return empty
+    data = data.sort_index()
+
+    lows = data['l'].to_numpy(dtype=float)
+    highs = data['h'].to_numpy(dtype=float)
+    # v 是换手率百分数，转换为小数换手率；
+    # 在流通股本不变的区间，用换手率代替成交量只差一个公因子，归一化后分布一致。
+    turnovers = data['v'].to_numpy(dtype=float) / 100.0
+
+    min_low = float(np.min(lows))
+    max_high = float(np.max(highs))
+    if not np.isfinite(min_low) or not np.isfinite(max_high) or max_high > 10000.0:
+        return empty
+
+    lo0 = int(np.floor(min_low * 100.0 + 1.503))
+    hi0 = int(np.floor(max_high * 100.0 - 0.497))
+    n_bins = hi0 - lo0 + 1
+    if n_bins < 1:
+        return empty
+
+    bar_count = len(data)
+    start = 0
+    # 与通达信一致：超过 5000 万档位点的内存上限时丢弃最早的数据
+    if bar_count * n_bins > 50_000_000:
+        start = max(0, bar_count - 50_000_000 // n_bins)
+
+    chips = np.zeros(n_bins, dtype=np.float64)
+    for i in range(start, bar_count):
+        turnover = turnovers[i]
+        if not np.isfinite(turnover) or turnover == 0.0:
+            continue
+
+        # 旧筹码衰减，新增筹码量用换手率代替成交量
+        chips *= (1.0 - turnover)
+        q = turnover
+
+        lo = int(np.floor(lows[i] * 100.0 + 0.503)) - lo0
+        hi = int(np.floor(highs[i] * 100.0 + 0.503)) - lo0
+        lo = max(0, min(n_bins - 1, lo))
+        hi = max(0, min(n_bins - 1, hi))
+
+        mid = int(np.floor((lo + hi) * 0.5 + 0.503))
+        if mid == lo or mid == hi:
+            chips[mid] += q
+        else:
+            w = mid - lo
+            h = q / w
+            left_k = np.arange(w, dtype=np.float64)
+            chips[lo:mid] += left_k * (h / w)
+
+            w2 = hi - mid
+            right_j = np.arange(w2 + 1, dtype=np.float64)
+            chips[mid:hi + 1] += (w2 - right_j) * (h / w2)
+
+    total = chips.sum()
+    if not np.isfinite(total) or total <= 0.0:
+        return empty
+    chips /= total
+
+    prices = np.arange(lo0, hi0 + 1, dtype=np.float64) / 100.0
+    return pd.DataFrame({0: prices[::-1], 1: chips[::-1]})
     
 def boll_poss(upper, middle, lower):
     boll_poss = [
