@@ -16,9 +16,11 @@ from . import data_service as data_service_mod
 from . import indicators, reference_levels, signals as signals_mod
 from .data_service import DataService
 from .labels import LabelRecord, LabelStore
-from .models import DisplayState, Quote
+from .models import DisplayState, Quote, Signal
+from .pattern_model import PatternMatcher, train_pattern_model as train_pattern_model_core
 from .play_engine import PlayEngine
 from .tdx_client import QuoteData, market_of_code, normalize_code
+from .watchlist import load_watchlist
 
 
 class AppController(QObject):
@@ -26,12 +28,15 @@ class AppController(QObject):
     status_changed = pyqtSignal(str)
     error_occurred = pyqtSignal(str)
     play_state_changed = pyqtSignal(str, object)
+    label_added = pyqtSignal(object)
+    pattern_signal = pyqtSignal(object)
 
     def __init__(
         self,
         data_service: DataService | None = None,
         label_store: LabelStore | None = None,
         parent: QObject | None = None,
+        watchlist: list[dict] | None = None,
     ):
         super().__init__(parent)
         self.data_service = data_service or DataService(parent=self)
@@ -50,7 +55,12 @@ class AppController(QObject):
         self._labels: list[LabelRecord] = []
         self._undo_stack: list[LabelRecord] = []
         self._show_manual = True
-        self._show_predicted = True
+        self._show_predicted = False
+        self._history_mode = False
+        self._watchlist: list[dict] = list(watchlist) if watchlist is not None else load_watchlist()
+        self._watchlist_index = 0
+        self._pattern_matcher: PatternMatcher | None = PatternMatcher.from_file(config.PATTERN_MODEL_PATH)
+        self._last_pattern_alert_key: tuple | None = None
 
         self._play_engine: PlayEngine | None = None
         self._play_state = "IDLE"
@@ -71,6 +81,7 @@ class AppController(QObject):
     # ---------------- public API ----------------
     def start(self, code: str | None = None) -> None:
         self._code = normalize_code(code or self._code or config.DEFAULT_CODE)
+        self._sync_watchlist_index(self._code)
         self._reload_labels()
         self.data_service.start_live(self._code)
 
@@ -78,15 +89,82 @@ class AppController(QObject):
         code_n = normalize_code(code)
         if not code_n:
             return
-        # 切换股票先结束 Play / 停止旧任务
+        # 切换股票时保留当前历史模式；Play 会被结束
         self._stop_play_internal(resume_live=False)
         self._code = code_n
         self._daily_df = pd.DataFrame()
         self._five_df = pd.DataFrame()
         self._quote = None
         self._float_shares = float("nan")
+        self._last_pattern_alert_key = None
+        self._sync_watchlist_index(code_n)
         self._reload_labels()
         self.data_service.start_live(code_n)
+
+    def _sync_watchlist_index(self, code: str) -> None:
+        code_n = normalize_code(code)
+        for i, item in enumerate(self._watchlist):
+            if normalize_code(str(item.get("code", ""))) == code_n:
+                self._watchlist_index = i
+                return
+
+    @property
+    def watchlist(self) -> list[dict]:
+        return list(self._watchlist)
+
+    def watchlist_label(self) -> str:
+        if not self._watchlist:
+            return ""
+        code_n = normalize_code(self._code)
+        idx = -1
+        for i, item in enumerate(self._watchlist):
+            if normalize_code(str(item.get("code", ""))) == code_n:
+                idx = i
+                break
+        if idx < 0:
+            return f"列表 {len(self._watchlist)} 只"
+        item = self._watchlist[idx]
+        sector = str(item.get("sector") or item.get("industry") or "")
+        name = str(item.get("name") or "")
+        return f"自选 {idx + 1}/{len(self._watchlist)} {sector} {name}".strip()
+
+    def next_watchlist_code(self) -> str | None:
+        if not self._watchlist:
+            return None
+        code_n = normalize_code(self._code)
+        idx = -1
+        for i, item in enumerate(self._watchlist):
+            if normalize_code(str(item.get("code", ""))) == code_n:
+                idx = i
+                break
+        nxt = idx + 1 if idx >= 0 else 0
+        if nxt >= len(self._watchlist):
+            self.status_changed.emit("已是标注列表最后一只")
+            return None
+        return normalize_code(str(self._watchlist[nxt].get("code", "")))
+
+    @property
+    def history_mode(self) -> bool:
+        return self._history_mode
+
+    def set_history_mode(self, enabled: bool) -> None:
+        """切换历史标注模式：仅显示 5 分钟视图，停止 Play/实时刷新。"""
+        enabled = bool(enabled)
+        if enabled == self._history_mode:
+            return
+        if enabled:
+            self._stop_play_internal(resume_live=False)
+            self._history_mode = True
+            try:
+                self.data_service.stop_polling()
+            except Exception:
+                pass
+            self.status_changed.emit("历史模式")
+        else:
+            self._history_mode = False
+            self.status_changed.emit("返回实时行情...")
+            self.data_service.start_live(self._code)
+        self._emit_current_state()
 
     @property
     def code(self) -> str:
@@ -99,6 +177,10 @@ class AppController(QObject):
     @property
     def play_engine(self) -> PlayEngine | None:
         return self._play_engine
+
+    @property
+    def label_count(self) -> int:
+        return len(self._labels)
 
     # ---------------- data callbacks ----------------
     def _on_status_changed(self, text: str) -> None:
@@ -126,6 +208,13 @@ class AppController(QObject):
             self._quote = self._quote_from_data(q, code, self._float_shares) if q is not None else None
             self._live_status = payload.get("status", self._live_status)
             self._rebuild_daily_five_indicators()
+            if self._history_mode:
+                try:
+                    self.data_service.stop_polling()
+                except Exception:
+                    pass
+            elif self._five_df is not None and not self._five_df.empty:
+                self._check_pattern_alert(code, self._five_df, self._five_ind, len(self._five_df) - 1)
             self._emit_live_state()
         elif feed_kind == "play_loaded":
             if self._pending_play is None:
@@ -223,22 +312,24 @@ class AppController(QObject):
         }
 
     def _emit_live_state(self) -> None:
+        extra = self._labels_payload()
+        extra["history_mode"] = self._history_mode
         state = DisplayState(
             code=self._code,
-            feed_kind="live",
+            feed_kind="history" if self._history_mode else "live",
             daily_df=self._daily_df,
             five_df=self._five_df,
             daily_ind=self._daily_ind,
             five_ind=self._five_ind,
             daily_ref=self._daily_ref,
-            signals=list(self._signals),
+            signals=[],
             quote=self._quote,
             daily_visible_count=None,
             five_visible_count=None,
             play_time=None,
             play_state="IDLE",
             status=self._live_status,
-            extra=self._labels_payload(),
+            extra=extra,
         )
         self.state_updated.emit(state)
 
@@ -276,10 +367,52 @@ class AppController(QObject):
             extra=extra,
         )
         self.state_updated.emit(state)
+        if self._play_state in ("PLAYING", "PAUSED", "FINISHED") and vis.five_df is not None and not vis.five_df.empty:
+            self._check_pattern_alert(self._code, vis.five_df, vis.five_ind, len(vis.five_df) - 1)
+
+    # ---------------- pattern model ----------------
+    def _check_pattern_alert(self, code: str, five_df: pd.DataFrame, five_ind: dict, idx: int) -> Signal | None:
+        matcher = self._pattern_matcher
+        if matcher is None or not matcher.ready or five_df is None or five_df.empty:
+            return None
+        sig = matcher.predict_at(code, five_df, five_ind, idx)
+        if sig is None:
+            return None
+        key = (sig.code, pd.Timestamp(sig.bar_time), sig.side)
+        if key == self._last_pattern_alert_key:
+            return None
+        self._last_pattern_alert_key = key
+        side_cn = "卖点" if sig.side == "sell" else "买点"
+        conf = f" 置信 {sig.confidence:.0%}" if sig.confidence is not None else ""
+        self.pattern_signal.emit(sig)
+        self.status_changed.emit(f"形态信号: {side_cn} @ {pd.Timestamp(sig.bar_time):%m-%d %H:%M}{conf}")
+        return sig
+
+    def train_pattern_model(self, codes: list[str] | None = None) -> dict | None:
+        """用当前 labels.db 标注与本地 5m 数据训练形态模板模型。"""
+        try:
+            stats = train_pattern_model_core(
+                local_store=self.data_service.local_store,
+                label_store=self.label_store,
+                codes=codes,
+            )
+        except Exception as exc:
+            self.error_occurred.emit(f"形态模型训练失败: {exc}")
+            return None
+        self._pattern_matcher = PatternMatcher.from_file(config.PATTERN_MODEL_PATH)
+        self._last_pattern_alert_key = None
+        msg = (
+            f"形态模型已训练: 买模板 {stats.get('buy_labels', 0)} / "
+            f"卖模板 {stats.get('sell_labels', 0)} / 负样本 {stats.get('negatives', 0)}"
+        )
+        self.status_changed.emit(msg)
+        return stats
 
     # ---------------- Play control ----------------
     def request_play(self, start_time, end_time=None, speed: float | None = None) -> None:
-        # 如果当前有 Play 会话先清理但不恢复 live（因为马上重新加载）
+        # 如果当前有 Play 会话/历史模式先清理但不恢复 live（因为马上重新加载）
+        self._history_mode = False
+        self._last_pattern_alert_key = None
         self._stop_play_internal(resume_live=False)
         self._play_speed = float(speed or self._play_speed or config.PLAY_SPEED_DEFAULT)
         self._pending_play = {
@@ -344,6 +477,7 @@ class AppController(QObject):
         self._play_timer.stop()
         self._play_engine.reset()
         self._play_state = "PAUSED"
+        self._last_pattern_alert_key = None
         self._play_origin_cursor = self._play_engine.cursor
         self.play_state_changed.emit("PAUSED", {"speed": self._play_speed})
         self._emit_play_state()
@@ -362,6 +496,9 @@ class AppController(QObject):
         self.play_state_changed.emit(self._play_state, {"speed": self._play_speed})
 
     def stop_play_and_return_live(self) -> None:
+        if self._history_mode:
+            self.set_history_mode(False)
+            return
         self._stop_play_internal(resume_live=True)
 
     def _stop_play_internal(self, resume_live: bool) -> None:
@@ -399,12 +536,14 @@ class AppController(QObject):
     def label_source_for_click(self, at_latest: bool) -> tuple[str, str | None]:
         if self._play_engine is not None and self._play_state in ("LOADING", "PLAYING", "PAUSED", "FINISHED"):
             return config.LABEL_MODE_PLAY, self._play_engine.play_session_id
+        if self._history_mode:
+            return config.LABEL_MODE_HISTORY, None
         if self._feed_is_live() and at_latest:
             return config.LABEL_MODE_LIVE, None
         return config.LABEL_MODE_HISTORY, None
 
     def _feed_is_live(self) -> bool:
-        return self._play_engine is None
+        return self._play_engine is None and not self._history_mode
 
     def add_label_from_click(self, bar_index: int, click_price: float, at_latest: bool) -> LabelRecord | None:
         # 当前可见 5 分钟数据：Play 时来自 engine.visible_data
@@ -426,13 +565,44 @@ class AppController(QObject):
             self.error_occurred.emit("该 K 线 BOLL 中轨尚未计算，无法判定标注方向")
             return None
         mid = float(mid_arr[idx])
-        tol = max(config.LABEL_MIN_PRICE_TOLERANCE, abs(mid) * config.LABEL_MID_TOLERANCE_RATIO)
-        if not math.isfinite(click_price) or abs(click_price - mid) <= tol:
-            self.error_occurred.emit("点击位置过于接近 BOLL 中线，无法判定买/卖")
-            return None
-        side = "sell" if click_price > mid else "buy"
-        ts = pd.Timestamp(five_df.index[idx])
         row = five_df.iloc[idx]
+        bar_close = float(row.get("close", float("nan")))
+        if not math.isfinite(bar_close):
+            self.error_occurred.emit("该 K 线收盘价无效，无法判定标注方向")
+            return None
+        # 方向按该 K 线收盘价相对 BOLL 中轨判定：中轨下买点，中轨上卖点
+        side = "buy" if bar_close <= mid else "sell"
+        mark_price = bar_close if math.isfinite(bar_close) else float(click_price)
+        ts = pd.Timestamp(five_df.index[idx])
+        bar_time_s = ts.strftime("%Y-%m-%d %H:%M:%S")
+
+        # 再次点击同一根已标注 K 线：取消该位置的标记（不新增、不触发窗口右移）
+        try:
+            existing = [
+                lab for lab in self.label_store.get_labels(code=self._code)
+                if lab.period == "5m"
+                and pd.Timestamp(lab.bar_time).strftime("%Y-%m-%d %H:%M:%S") == bar_time_s
+            ]
+        except Exception:
+            existing = []
+        if existing:
+            removed: list[LabelRecord] = []
+            try:
+                for lab in existing:
+                    if lab.id is not None:
+                        rec_del = self.label_store.delete_label(int(lab.id))
+                        if rec_del is not None:
+                            removed.append(rec_del)
+            except Exception as exc:
+                self.error_occurred.emit(f"取消标注失败: {exc}")
+                return None
+            if removed:
+                self._undo_stack.extend(removed)
+                self._reload_labels()
+                side_name = "卖点" if removed[0].side == "sell" else "买点"
+                self.status_changed.emit(f"已取消{side_name} @ {ts:%m-%d %H:%M}")
+                self._emit_current_state()
+            return None
 
         def col(name: str) -> float:
             val = five_ind.get(name)
@@ -445,9 +615,9 @@ class AppController(QObject):
             code=self._code,
             market=market_of_code(self._code),
             period="5m",
-            bar_time=ts.strftime("%Y-%m-%d %H:%M:%S"),
+            bar_time=bar_time_s,
             side=side,
-            click_price=float(click_price),
+            click_price=float(mark_price),
             bar_open=float(row.get("open", float("nan"))),
             bar_high=float(row.get("high", float("nan"))),
             bar_low=float(row.get("low", float("nan"))),
@@ -476,6 +646,7 @@ class AppController(QObject):
             f"{'卖点' if side == 'sell' else '买点'} @ {ts:%m-%d %H:%M}"
         )
         self._emit_current_state()
+        self.label_added.emit(saved)
         return saved
 
     def delete_label(self, label_id: int) -> bool:
@@ -511,6 +682,24 @@ class AppController(QObject):
                 self.error_occurred.emit(f"撤销失败: {exc}")
                 return False
         return False
+
+    def clear_labels(self, code: str | None = None) -> int:
+        """清空当前股票（或指定股票）的全部人工标注。"""
+        target = normalize_code(code) if code else self._code
+        try:
+            n = self.label_store.delete_labels(code=target)
+        except Exception as exc:
+            self.error_occurred.emit(f"清空标记失败: {exc}")
+            return 0
+        if target == self._code:
+            self._undo_stack.clear()
+            self._reload_labels()
+            self._emit_current_state()
+        if n > 0:
+            self.status_changed.emit(f"已清空 {n} 条标记")
+        else:
+            self.status_changed.emit("当前没有可清空的标记")
+        return n
 
     def set_show_flags(self, show_manual: bool, show_predicted: bool) -> None:
         self._show_manual = bool(show_manual)

@@ -7,9 +7,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
+ASSETS_DIR = PACKAGE_DIR / "assets"
+APP_ICON_PATH = ASSETS_DIR / "live_infer.ico"
 DATA_DIR = PACKAGE_DIR / "data"
 LABELS_DB_PATH = DATA_DIR / "labels.db"
 LOCAL_5M_DB_PATH = DATA_DIR / "kline_5m.db"
+WATCHLIST_PATH = PACKAGE_DIR / "watchlist.json"
 
 # 默认展示股票（可由命令行 --code 覆盖）
 DEFAULT_CODE = "002436"
@@ -17,7 +20,12 @@ DEFAULT_CODE = "002436"
 # 只对这几只写死的股票保存 5 分钟 K 线到本地；清单修改请直接改这里。
 # 注意：保留顺序，重复项会在初始化时去重。
 PERSIST_5M_CODES: tuple[str, ...] = (
-    "002436",
+    "002436", "601919", "002602", "600900", "002714", "688235",
+    "601888", "600150", "600309", "000333", "600176", "601668",
+    "001979", "601899", "601766", "002594", "601088", "603568",
+    "300750", "601857", "300012", "300979", "600089", "300896",
+    "002415", "603195", "600941", "600019", "601398", "601628",
+    "600519",
 )
 
 # 行情刷新间隔（毫秒）
@@ -30,6 +38,18 @@ FIVE_BUFFER = 800
 DAILY_BUFFER = 250
 DAILY_SHOW_BARS = 100
 FIVE_SHOW_BARS = 110
+# 历史模式标注后可见 K 线滑动窗口自动向右移动的根数
+HISTORY_AUTO_SHIFT_BARS = 1
+
+# 形态识别（标注点 K 线形态相对 BOLL 位置）
+PATTERN_WINDOW_BARS = 10
+PATTERN_SHAPE_SEGMENT = 40
+PATTERN_DEFAULT_THRESHOLD = 0.15
+PATTERN_MIN_THRESHOLD = 0.03
+PATTERN_ALERT_MARGIN = 0.01
+PATTERN_NEG_EXCLUDE_BARS = 4
+PATTERN_MAX_NEGATIVES_PER_CODE = 2000
+PATTERN_MODEL_PATH = DATA_DIR / "models" / "pattern_model.pkl"
 
 # Play 预热
 PLAY_WARMUP_5M = 120

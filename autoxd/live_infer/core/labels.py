@@ -239,6 +239,18 @@ class LabelStore:
                 self._conn.execute("DELETE FROM manual_labels WHERE id = ?", (int(label_id),))
         return rec
 
+    def delete_labels(self, code: str | None = None) -> int:
+        """清空标注；指定 code 时只清空该股票，否则清空全部。"""
+        with self._lock:
+            with self._conn:
+                if code:
+                    cur = self._conn.execute(
+                        "DELETE FROM manual_labels WHERE code = ?", (str(code),)
+                    )
+                else:
+                    cur = self._conn.execute("DELETE FROM manual_labels")
+            return int(cur.rowcount or 0)
+
     def delete_label_by_key(self, code: str, period: str, bar_time: str, side: str) -> bool:
         bar_time_n = pd.Timestamp(bar_time).strftime("%Y-%m-%d %H:%M:%S")
         with self._lock:

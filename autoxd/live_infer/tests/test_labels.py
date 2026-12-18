@@ -50,6 +50,23 @@ def test_label_crud_dedup_and_modes(tmp_path):
         store.close()
 
 
+def test_delete_labels_by_code(tmp_path):
+    store = LabelStore(tmp_path / "labels.db")
+    try:
+        for code, side in (("002436", "buy"), ("002436", "sell"), ("000001", "buy")):
+            store.add_label(LabelRecord(
+                code=code, market=0, period="5m", bar_time="2026-12-16 10:00:00",
+                side=side, click_price=10.0, session_mode="history",
+            ))
+        assert store.delete_labels(code="002436") == 2
+        assert store.count("002436") == 0
+        assert store.count("000001") == 1
+        assert store.delete_labels() == 1
+        assert store.count() == 0
+    finally:
+        store.close()
+
+
 def test_invalid_mode_and_side(tmp_path):
     store = LabelStore(tmp_path / "labels.db")
     try:

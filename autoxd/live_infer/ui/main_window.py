@@ -7,7 +7,7 @@ import math
 
 import pandas as pd
 from PyQt6.QtCore import Qt, pyqtSignal, QEvent
-from PyQt6.QtGui import QColor
+from PyQt6.QtGui import QColor, QIcon
 from PyQt6.QtWidgets import (
     QMainWindow,
     QWidget,
@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
     QApplication,
     QAbstractSpinBox,
     QComboBox,
+    QMessageBox,
 )
 
 from .. import config
@@ -93,6 +94,10 @@ class HeaderWidget(QWidget):
         self.lbl_play.setObjectName("playBadge")
         layout.addWidget(self.lbl_play)
 
+        self.lbl_signal = QLabel("")
+        self.lbl_signal.setStyleSheet(f"color: {config.COLORS.text_dim}; font-weight: bold; padding: 0 6px;")
+        layout.addWidget(self.lbl_signal)
+
         self.lbl_status = QLabel(config.COLORS.text_dim and "加载中...")
         self.lbl_status.setStyleSheet(f"color: {config.COLORS.text_dim};")
         layout.addWidget(self.lbl_status)
@@ -105,8 +110,24 @@ class HeaderWidget(QWidget):
     def set_status(self, text: str) -> None:
         self.lbl_status.setText(text or "")
 
+    def set_pattern_signal(self, sig) -> None:
+        if sig is None:
+            self.lbl_signal.setText("")
+            return
+        side_cn = "卖点" if getattr(sig, "side", "") == "sell" else "买点"
+        color = config.COLORS.manual_sell if getattr(sig, "side", "") == "sell" else config.COLORS.manual_buy
+        try:
+            ts_text = pd.Timestamp(sig.bar_time).strftime("%m-%d %H:%M")
+        except Exception:
+            ts_text = str(getattr(sig, "bar_time", ""))
+        conf = getattr(sig, "confidence", None)
+        conf_text = f" {float(conf):.0%}" if conf is not None else ""
+        self.lbl_signal.setText(f"形态信号: {side_cn} @ {ts_text}{conf_text}")
+        self.lbl_signal.setStyleSheet(f"color: {color}; font-weight: bold; padding: 0 6px;")
+
     def update_state(self, state: DisplayState) -> None:
-        self.lbl_title.setText(f"{state.code}  日K / 5分钟")
+        is_history = bool((state.extra or {}).get("history_mode")) or state.feed_kind == "history"
+        self.lbl_title.setText(f"{state.code}  5分钟" if is_history else f"{state.code}  日K / 5分钟")
         if self.code_edit.text().strip() != state.code:
             self.code_edit.setText(state.code)
         quote: Quote | None = state.quote
@@ -163,6 +184,8 @@ class MainWindow(QMainWindow):
         self._default_code = default_code
         self.setWindowTitle("live_infer - 双周期行情标注与 Play")
         self.resize(1680, 960)
+        if config.APP_ICON_PATH.exists():
+            self.setWindowIcon(QIcon(str(config.APP_ICON_PATH)))
 
         central = QWidget(self)
         vbox = QVBoxLayout(central)
@@ -243,8 +266,11 @@ class MainWindow(QMainWindow):
         self.controller.status_changed.connect(self._on_status)
         self.controller.error_occurred.connect(self._on_error)
         self.controller.play_state_changed.connect(self._on_play_state_changed)
+        self.controller.label_added.connect(self._on_label_added)
+        self.controller.pattern_signal.connect(self._on_pattern_signal)
 
         self.toolbar.play_requested.connect(self._on_play_requested)
+        self.toolbar.history_toggled.connect(self._on_history_toggled)
         self.toolbar.pause_requested.connect(self.controller.pause_play)
         self.toolbar.step_requested.connect(self.controller.step_play)
         self.toolbar.reset_requested.connect(self.controller.reset_play)
@@ -252,6 +278,9 @@ class MainWindow(QMainWindow):
         self.toolbar.speed_changed.connect(self._on_speed_changed)
         self.toolbar.show_flags_changed.connect(self.controller.set_show_flags)
         self.toolbar.undo_requested.connect(self.controller.undo_last)
+        self.toolbar.clear_requested.connect(self._on_clear_requested)
+        self.toolbar.train_requested.connect(self._on_train_requested)
+        self.toolbar.next_stock_requested.connect(self._on_next_stock_requested)
         self.toolbar.latest_requested.connect(self._on_latest_requested)
         self.toolbar.export_requested.connect(self._on_export_requested)
 
@@ -264,15 +293,35 @@ class MainWindow(QMainWindow):
         # 启动后把焦点放在图表上，键盘方向键立即可用，不被代码输入框吞掉
         self.right_column.glw.setFocus()
         self.controller.start(self._default_code)
+        self._update_watchlist_info()
 
     def _on_state_updated(self, state: DisplayState) -> None:
+        is_history = bool((state.extra or {}).get("history_mode")) or state.feed_kind == "history"
+        self.toolbar.set_history_mode(is_history)
+        self._apply_history_layout(is_history)
         self.header.update_state(state)
         self.left_column.set_state(state)
         self.right_column.set_state(state)
+        if state.feed_kind == "live" and state.five_df is not None and len(state.five_df) > 0:
+            try:
+                self.toolbar.set_default_start(state.five_df.index[0])
+            except Exception:
+                pass
         if state.status:
             self.statusBar().showMessage(
                 f"{state.code} | {state.status} | 人工标注 {len((state.extra or {}).get('labels', []))} 条"
             )
+        labels = list((state.extra or {}).get("labels", []))
+        buy_n = sum(1 for lab in labels if getattr(lab, "code", "") == state.code and getattr(lab, "side", "") == "buy")
+        sell_n = sum(1 for lab in labels if getattr(lab, "code", "") == state.code and getattr(lab, "side", "") == "sell")
+        self.toolbar.set_label_stats(buy_n, sell_n)
+        self._update_watchlist_info()
+
+    def _update_watchlist_info(self) -> None:
+        try:
+            self.toolbar.set_watchlist_info(self.controller.watchlist_label())
+        except Exception:
+            self.toolbar.set_watchlist_info("")
 
     def _on_status(self, text: str) -> None:
         self.header.set_status(text)
@@ -281,6 +330,27 @@ class MainWindow(QMainWindow):
     def _on_error(self, text: str) -> None:
         self.header.set_status(text)
         self.statusBar().showMessage(text, 8000)
+
+    def _on_history_toggled(self, enabled: bool) -> None:
+        self.controller.set_history_mode(bool(enabled))
+        if not enabled:
+            self._apply_history_layout(False)
+
+    def _apply_history_layout(self, enabled: bool) -> None:
+        """历史模式：隐藏日线列与 5 分钟右侧筹码分布视图，只保留单个 5 分钟视图。"""
+        enabled = bool(enabled)
+        if self.left_column.isHidden() != enabled:
+            self.left_column.setVisible(not enabled)
+        self.right_column.set_chip_visible(not enabled)
+        if enabled:
+            self.splitter.setSizes([0, max(1, self.splitter.width())])
+
+    def _on_label_added(self, rec) -> None:
+        if self.controller.history_mode:
+            try:
+                self.right_column.shift_right(int(config.HISTORY_AUTO_SHIFT_BARS))
+            except Exception:
+                pass
 
     def _on_play_state_changed(self, state: str, info: object) -> None:
         self.toolbar.set_play_state(state)
@@ -312,6 +382,9 @@ class MainWindow(QMainWindow):
         if end is not None and pd.Timestamp(end) <= pd.Timestamp(start):
             self.statusBar().showMessage("结束时间必须晚于起始时间", 5000)
             return
+        if self.toolbar.btn_history.isChecked():
+            self.toolbar.set_history_mode(False)
+        self._apply_history_layout(False)
         self.controller.set_speed(float(speed))
         self.controller.request_play(start, end, float(speed))
 
@@ -329,6 +402,55 @@ class MainWindow(QMainWindow):
     def _on_marker_hovered(self, info) -> None:
         if info:
             self.statusBar().showMessage(str(info), 6000)
+
+    def _on_pattern_signal(self, sig) -> None:
+        self.header.set_pattern_signal(sig)
+        side_cn = "卖点" if getattr(sig, "side", "") == "sell" else "买点"
+        try:
+            ts_text = pd.Timestamp(sig.bar_time).strftime("%m-%d %H:%M")
+        except Exception:
+            ts_text = str(getattr(sig, "bar_time", ""))
+        self.statusBar().showMessage(f"形态信号: {side_cn} @ {ts_text}", 10000)
+        try:
+            QApplication.beep()
+        except Exception:
+            pass
+
+    def _on_train_requested(self) -> None:
+        self.statusBar().showMessage("正在训练形态模型...", 0)
+        QApplication.processEvents()
+        stats = self.controller.train_pattern_model()
+        if stats:
+            msg = (
+                f"形态模型已更新: 买模板 {stats.get('buy_labels', 0)} / "
+                f"卖模板 {stats.get('sell_labels', 0)} / 负样本 {stats.get('negatives', 0)}"
+            )
+            self.header.set_status(msg)
+            self.statusBar().showMessage(msg, 10000)
+
+    def _on_next_stock_requested(self) -> None:
+        code = self.controller.next_watchlist_code()
+        if not code:
+            return
+        self.header.set_pattern_signal(None)
+        self.toolbar.reset_default_start()
+        self.controller.switch_code(code)
+        self._update_watchlist_info()
+
+    def _on_clear_requested(self) -> None:
+        code = self.controller.code
+        count = self.controller.label_count
+        if count > 0:
+            ret = QMessageBox.question(
+                self,
+                "清空标记",
+                f"确定清空 {code} 的全部 {count} 条标记吗？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ret != QMessageBox.StandardButton.Yes:
+                return
+        self.controller.clear_labels()
 
     def _on_export_requested(self) -> None:
         default_name = f"live_infer_labels_{self.controller.code}.csv"
@@ -348,7 +470,10 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"导出失败: {exc}", 8000)
 
     def _on_code_submitted(self, code: str) -> None:
+        self.header.set_pattern_signal(None)
+        self.toolbar.reset_default_start()
         self.controller.switch_code(code)
+        self._update_watchlist_info()
 
     def closeEvent(self, event) -> None:
         try:

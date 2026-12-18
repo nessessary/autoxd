@@ -84,7 +84,7 @@ def _calc_fours(args):
         with open(gaiyao_path, 'rb') as f:
             df_all = pickle.load(f)
         #索引是位置(0..len-1), 用iloc避免过滤后索引不连续导致切片错误
-        df = df_all.iloc[n:m+1]
+        df = df_all.iloc[n:m+1].copy()
     ths = None if slice_dir else thsstockinfo.createThs()
     fours = []
     four_historys = []
@@ -296,8 +296,9 @@ class WatchFours:
         if fn_sort != None:
             df = fn_sort(df)
         else:	    
-            df = self._resort_df(df)	
+            df = self._resort_df(df)
 
+        self.pl.use_log_title()
         #输出图形
         self._report(df)
 
@@ -309,8 +310,71 @@ class WatchFours:
             del self.pl
             self.pl = publishtoweb.PublishToWeb(explicit=True, is_run_shell=self.is_show_in_webbrowser)	
 
-    def output_table(self, fn, title=''):
-        """发布一个表格(不画个股图)
+    def _attach_stock_images(self, df):
+        """为表格中的股票生成 K 线图并添加 img 列；相同股票复用同一张图。"""
+        if df is None or len(df) == 0 or 'code' not in df.columns:
+            return df
+        out = df.copy()
+        imgs = []
+        cache = {}
+        bar = pyprind.ProgBar(len(out), title='draw report')
+        for _, row in out.iterrows():
+            bar.update()
+            code = str(row.get('code', '')).strip()
+            if code in cache:
+                imgs.append(cache[code])
+                continue
+            img = ''
+            try:
+                df_code = stock.getHisdatDataFrame(code)
+                if len(df_code) > 0:
+                    df_code = stock.GuiYiHua(df_code)
+                    one = self.ths.createThsOneCode(code)
+                    df_dp = None
+                    try:
+                        df_dp_raw = stock.getHisdatDataFrame(stock.getMainBanCode(code)).sort_index()
+                        if len(df_dp_raw) > 0:
+                            df_dp = stock.BETA(df_code['c'], df_dp_raw['c'])['zhishu']
+                    except Exception:
+                        df_dp = None
+                    df_jll = None
+                    try:
+                        df_jll = one.d['财务主要指标_单季度'][u'扣非净利润(元)']
+                        df_jll = df_jll[df_jll.map(lambda x: x != '' and x != False)]
+                        df_jll = df_jll.map(lambda x: agl.StrToFloat(x)).sort_index()
+                        df_jll = df_jll[df_code.index[0]:]
+                        df_jll = stock.GuiYiHua(df_jll)
+                        # 净利润按最新交易日补齐到右侧边界, 让净利润曲线铺满图表
+                        try:
+                            df_jll = df_jll.reindex(df_code.index).ffill()
+                        except Exception:
+                            pass
+                    except Exception:
+                        df_jll = None
+                    sector = str(row.get('板块', '')) if '板块' in out.columns else ''
+                    name = str(row.get('name', '')) if 'name' in out.columns else ''
+                    pe = row.get('预测市盈率', None)
+                    pe_text = ''
+                    if pe is not None and not pd.isnull(pe):
+                        try:
+                            pe_text = '预测PE=%.2f' % float(pe)
+                        except Exception:
+                            pe_text = ''
+                    title = ' '.join([x for x in (sector, code + name, pe_text) if x])
+                    ui.drawKline(self.pl, df_code=df_code, df_dp=df_dp,
+                                 title=title, df_syl=df_jll,
+                                 legend2=['hsl', 'djkfjll'])
+                    img = self.pl.get_CurImgFname()
+            except Exception as e:
+                print('draw %s failed: %s' % (code, e))
+                img = ''
+            cache[code] = img
+            imgs.append(img)
+        out['img'] = imgs
+        return out
+
+    def output_table(self, fn, title='', with_images=True):
+        """发布一个表格；with_images=True 时同时为股票生成 K 线图。
 
         fn: 返回DataFrame的函数; 在stdout重定向后执行, 其中print的第一行中文作为标题
         title: fn返回空表时用它作为标题
@@ -319,6 +383,10 @@ class WatchFours:
         df = fn()
         if title != '' and (df is None or len(df) == 0):
             print(title)
+        # 先确定本次报告输出名，再生成图片，避免多份报告图片互相覆盖
+        self.pl.use_log_title()
+        if with_images and df is not None and len(df) > 0 and 'code' in df.columns:
+            df = self._attach_stock_images(df)
         self.pl.reset(policy_report.df_to_html_table(df))
         self.pl.publish()
     def _report(self, df):
@@ -425,6 +493,11 @@ class WatchFours:
             df_jll = df_jll.sort_index()
             df_jll = df_jll[df_code.index[0]:]
             df_jll = stock.GuiYiHua(df_jll)
+            # 净利润按最新交易日补齐到右侧边界, 让净利润曲线铺满图表
+            try:
+                df_jll = df_jll.reindex(df_code.index).ffill()
+            except Exception:
+                pass
             #计算扣非净利润计算市盈率
             df_report_jll = one.d['财务主要指标_汇报期'][u'扣非净利润(元)']
             if len(df_report_jll) == 0:
@@ -434,15 +507,17 @@ class WatchFours:
             
             kou_fei_syl = np.nan
             shizhi = stock.getHisdatDataFrame(code, start_day='', end_day='').iloc[-1]['c'] * one.get_zgb()	#市值(亿)
+            report_day = None
             if len(one.d['财务主要指标_汇报期']) > 0:
                 report_day = pd.to_datetime(one.d['财务主要指标_汇报期'].index[0])
                 quarter = agl.getQuarter(report_day) #报告期季度
                 kou_fei_syl = stock.PE(shizhi, jll/quarter*4)
 
-            syl_report_days.append(agl.datetime_to_date(report_day) )
-            df_fenhong = one.getDf(-1)
-            if len(df_fenhong)>0:
-                fenhong_yuans.append(''.join(df_fenhong.iloc[0][['分红方案说明', '董事会日期']].tolist()) )
+            syl_report_days.append(agl.datetime_to_date(report_day) if report_day is not None else '')
+            df_fenhong = one.d.get('分红融资', pd.DataFrame())
+            if len(df_fenhong) > 0 and {'分红方案说明', '董事会日期'}.issubset(df_fenhong.columns):
+                first = df_fenhong.iloc[0]
+                fenhong_yuans.append(''.join(str(first[c]) for c in ('分红方案说明', '董事会日期')))
             else:
                 fenhong_yuans.append('')
 
@@ -478,7 +553,10 @@ class WatchFours:
                             ' ltsz='+agl.p(ltsz)
 
             #df_code = one.convertVolToStockTrunover(df_code)
-            df_code = stock.convertVolToStockTrunover(df_code, stock.getGubenbiangen(code))
+            df_gubenbiangen = stock.getGubenbiangen(code)
+            if len(df_gubenbiangen) == 0:
+                df_gubenbiangen = modify_gubenchange(df_code, code, one)
+            df_code = stock.convertVolToStockTrunover(df_code, df_gubenbiangen)
             if len(df_code)>0:
                 ui.drawKline(self.pl, df_code=df_code, \
                              title=title, df_syl = df_jll,df_dp=df_dp,\

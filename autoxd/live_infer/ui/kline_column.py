@@ -17,7 +17,15 @@ from .. import config
 from ..core.chips import ChipProfile, compute_chip_distribution
 from ..core.labels import LabelRecord
 from ..core.models import DisplayState, Signal
-from .chart_items import AcuteTriangleMarkerItem, CandlestickItem, ClickableViewBox, TimeAxisItem
+from .chart_items import (
+    AcuteTriangleMarkerItem,
+    CandlestickItem,
+    ClickableViewBox,
+    KlineThumbnailItem,
+    SlidingWindowBoxItem,
+    TimeAxisItem,
+    WindowRangeViewBox,
+)
 from .chip_view import ChipProfileItem, ChipStatsWidget
 
 
@@ -41,6 +49,7 @@ class KLineColumnWidget(QWidget):
         self._follow_latest = True
         self._programmatic_range = False
         self._hover_index: int | None = None
+        self._zoom_span: float | None = None
         self._manual_points: list[tuple[int, float, float, LabelRecord]] = []
         self._pred_points: list[tuple[float, float, str]] = []
         self._main_low = np.array([], dtype=float)
@@ -52,6 +61,8 @@ class KLineColumnWidget(QWidget):
         self._ref_levels: list[float] = []
         self._marker_ys: list[tuple[float, float]] = []
         self._chip_profile: ChipProfile | None = None
+        self._chip_visible = True
+        self._window_visible = False
         self._tag_idx: int | None = None
         self._tag_price: float | None = None
 
@@ -70,12 +81,40 @@ class KLineColumnWidget(QWidget):
 
         self.main_vb = ClickableViewBox() if self.timeframe == "5m" else pg.ViewBox()
         self.plot_main = pg.PlotItem(viewBox=self.main_vb)
+        self.glw.addItem(self.plot_main, row=0, col=0)
+        if self.timeframe == "5m":
+            self.window_vb = WindowRangeViewBox()
+            self.window_vb.sigWindowDragged.connect(self._on_window_dragged)
+            self.window_vb.sigWindowClicked.connect(self._on_window_clicked)
+            self.plot_window = pg.PlotItem(viewBox=self.window_vb)
+            self.glw.addItem(self.plot_window, row=1, col=0, colspan=2)
+            self.thumbnail_item = KlineThumbnailItem()
+            self.plot_window.addItem(self.thumbnail_item)
+            self.window_box_item = SlidingWindowBoxItem()
+            self.window_box_item.setZValue(10)
+            self.plot_window.addItem(self.window_box_item)
+            self.plot_window.setVisible(False)
+            self.plot_window.hideButtons()
+            self.plot_window.setMenuEnabled(False)
+            for axis_name in ("left", "right", "top", "bottom"):
+                self.plot_window.hideAxis(axis_name)
+            try:
+                self.window_vb.disableAutoRange()
+                self.window_vb.setPen(pg.mkPen((38, 12, 12), width=0.8))
+            except Exception:
+                pass
+            self._window_row = 1
+            self._turn_row = 2
+            self._dmi_row = 3
+        else:
+            self._window_row = None
+            self._turn_row = 1
+            self._dmi_row = 2
         self.plot_turn = pg.PlotItem()
         self.time_axis = TimeAxisItem(orientation="bottom", fmt="%Y-%m-%d" if self.timeframe == "daily" else "%m-%d %H:%M")
         self.plot_dmi = pg.PlotItem(axisItems={"bottom": self.time_axis})
-        self.glw.addItem(self.plot_main, row=0, col=0)
-        self.glw.addItem(self.plot_turn, row=1, col=0)
-        self.glw.addItem(self.plot_dmi, row=2, col=0)
+        self.glw.addItem(self.plot_turn, row=self._turn_row, col=0)
+        self.glw.addItem(self.plot_dmi, row=self._dmi_row, col=0)
         if self.timeframe == "5m":
             self.plot_chips = pg.PlotItem()
             self.glw.addItem(self.plot_chips, row=0, col=1)
@@ -98,8 +137,12 @@ class KLineColumnWidget(QWidget):
                 pass
         try:
             self.glw.ci.layout.setRowStretchFactor(0, 18)
-            self.glw.ci.layout.setRowStretchFactor(1, 5)
-            self.glw.ci.layout.setRowStretchFactor(2, 7)
+            self.glw.ci.layout.setRowStretchFactor(self._turn_row, 5)
+            self.glw.ci.layout.setRowStretchFactor(self._dmi_row, 7)
+            if self._window_row is not None:
+                self.glw.ci.layout.setRowStretchFactor(
+                    self._window_row, 2 if self._window_visible else 0
+                )
         except Exception:
             pass
         self.glw.ci.layout.setContentsMargins(0, 0, 0, 0)
@@ -305,11 +348,15 @@ class KLineColumnWidget(QWidget):
     def _apply_tail_range(self) -> None:
         if self._n <= 0:
             return
-        show = min(self._show_count(), self._n)
         # 5分钟图右侧保留 4 根K线空间(与TDX一致)；日线图不留空
         right_pad = 4.0 if self.timeframe == "5m" else 0.5
         xmax = self._n - 1 + right_pad
-        xmin = max(-0.8, xmax - show - 0.8)
+        if self._zoom_span is not None:
+            span = max(float(self._zoom_span), 12.0)
+            xmin = xmax - span
+        else:
+            show = min(self._show_count(), self._n)
+            xmin = max(-0.8, xmax - show - 0.8)
         self._programmatic_range = True
         try:
             self.main_vb.setXRange(xmin, xmax, padding=0.0)
@@ -324,6 +371,173 @@ class KLineColumnWidget(QWidget):
         self._clear_crosshair()
         self._update_info_label()
 
+    def _apply_head_range(self) -> None:
+        """5 分钟历史模式：视图定位到数据源最早一根 K 线。"""
+        if self._n <= 0:
+            return
+        right_pad = 4.0 if self.timeframe == "5m" else 0.5
+        if self._zoom_span is not None:
+            span = max(float(self._zoom_span), 12.0)
+        else:
+            show = min(self._show_count(), self._n)
+            span = show + 0.8
+        xmin = -0.8
+        xmax = min(xmin + span, max(12.0, self._n - 1 + right_pad))
+        self._programmatic_range = True
+        try:
+            self.main_vb.setXRange(xmin, xmax, padding=0.0)
+        finally:
+            self._programmatic_range = False
+        self._follow_latest = False
+
+    def go_start(self) -> None:
+        if self._n <= 0:
+            return
+        self._follow_latest = False
+        self._hover_index = None
+        self._apply_head_range()
+        self._update_y_ranges()
+        self._clear_crosshair()
+        self._update_info_label()
+
+    def shift_right(self, bars: int = 1) -> bool:
+        """将当前可见滑动窗口向右平移若干根 K 线（历史模式标注后自动调用）。"""
+        if self._n <= 0 or bars <= 0:
+            return False
+        xr = self.main_vb.viewRange()[0]
+        xmin, xmax = float(xr[0]), float(xr[1])
+        right_pad = 4.0 if self.timeframe == "5m" else 0.5
+        max_xmax = (self._n - 1) + right_pad
+        if xmax >= max_xmax - 1e-6:
+            return False
+        delta = min(float(bars), max_xmax - xmax)
+        new_xmin = xmin + delta
+        new_xmax = xmax + delta
+        self._programmatic_range = True
+        try:
+            self.main_vb.setXRange(new_xmin, new_xmax, padding=0.0)
+        finally:
+            self._programmatic_range = False
+        self._follow_latest = new_xmax >= (self._n - 1) - 1.0
+        self._update_y_ranges()
+        if self._hover_index is not None:
+            self._show_crosshair_at(self._hover_index)
+        self._force_repaint_chart()
+        return True
+
+    def _update_window_box(self) -> None:
+        """同步总览条中的箱体区间为当前 5 分钟主图的可见范围。"""
+        if not hasattr(self, "window_box_item"):
+            return
+        if not self._window_visible or self._n <= 0:
+            self.window_box_item.setVisible(False)
+            return
+        self.window_box_item.setVisible(True)
+        full_min = -0.8
+        full_max = max(self._n - 1 + 4.0, full_min + 1.0)
+        try:
+            xr = self.main_vb.viewRange()[0]
+            x0 = max(full_min, min(float(xr[0]), full_max))
+            x1 = max(full_min, min(float(xr[1]), full_max))
+        except Exception:
+            x0, x1 = full_min, full_max
+        if x1 <= x0:
+            x1 = min(full_max, x0 + 1.0)
+        self.window_box_item.set_window(x0, x1)
+        try:
+            self.plot_window.setXRange(full_min, full_max, padding=0.0)
+            self.plot_window.setYRange(0.0, 1.0, padding=0.0)
+        except Exception:
+            pass
+
+    def _on_window_dragged(self, dx: float) -> None:
+        if self._n <= 0 or not math.isfinite(float(dx)) or abs(float(dx)) < 1e-9:
+            return
+        xr = self.main_vb.viewRange()[0]
+        xmin, xmax = float(xr[0]), float(xr[1])
+        span = max(xmax - xmin, 1.0)
+        full_min = -0.8
+        full_max = max(self._n - 1 + 4.0, full_min + 1.0)
+        new_xmin = max(full_min, min(xmin + float(dx), full_max - span))
+        if abs(new_xmin - xmin) < 1e-9:
+            return
+        self._programmatic_range = True
+        try:
+            self.main_vb.setXRange(new_xmin, new_xmin + span, padding=0.0)
+        finally:
+            self._programmatic_range = False
+        self._follow_latest = (new_xmin + span) >= (self._n - 1) - 1.0
+        self._update_y_ranges()
+        if self._hover_index is not None:
+            self._show_crosshair_at(self._hover_index)
+        self._update_window_box()
+        self._force_repaint_chart()
+
+    def _on_window_clicked(self, x: float) -> None:
+        if self._n <= 0 or not math.isfinite(float(x)):
+            return
+        xr = self.main_vb.viewRange()[0]
+        xmin, xmax = float(xr[0]), float(xr[1])
+        span = max(xmax - xmin, 1.0)
+        full_min = -0.8
+        full_max = max(self._n - 1 + 4.0, full_min + 1.0)
+        new_xmin = max(full_min, min(float(x) - span / 2.0, full_max - span))
+        self._programmatic_range = True
+        try:
+            self.main_vb.setXRange(new_xmin, new_xmin + span, padding=0.0)
+        finally:
+            self._programmatic_range = False
+        self._follow_latest = (new_xmin + span) >= (self._n - 1) - 1.0
+        self._update_y_ranges()
+        if self._hover_index is not None:
+            self._show_crosshair_at(self._hover_index)
+        self._update_window_box()
+        self._force_repaint_chart()
+
+    def set_window_visible(self, visible: bool) -> None:
+        """仅历史模式显示滑动窗口总览条（带 K 线缩略图与箱体）。"""
+        if self.timeframe != "5m" or not hasattr(self, "plot_window"):
+            return
+        visible = bool(visible)
+        changed = visible != self._window_visible
+        self._window_visible = visible
+        try:
+            self.plot_window.setVisible(visible)
+            self.glw.ci.layout.setRowStretchFactor(self._window_row, 2 if visible else 0)
+            if changed:
+                self.glw.ci.layout.invalidate()
+        except Exception:
+            pass
+        if visible:
+            self._update_window_box()
+        elif hasattr(self, "window_box_item"):
+            self.window_box_item.setVisible(False)
+
+    def set_chip_visible(self, visible: bool) -> None:
+        """历史模式下隐藏右侧筹码分布视图；正常/Play 模式恢复。"""
+        if self.timeframe != "5m" or not hasattr(self, "plot_chips"):
+            return
+        visible = bool(visible)
+        self._chip_visible = visible
+        try:
+            self.plot_chips.setVisible(visible)
+            self.glw.ci.layout.setColumnFixedWidth(
+                1, config.CHIP_PANEL_WIDTH if visible else 0
+            )
+            self.glw.ci.layout.setColumnStretchFactor(1, 0)
+        except Exception:
+            pass
+        if hasattr(self, "chip_stats"):
+            self.chip_stats.setVisible(visible)
+            if visible:
+                self._position_chip_stats()
+        if not visible:
+            self._chip_profile = None
+            self.chip_item.set_profile([], [])
+            self.chip_stats.set_profile(None)
+        elif self._state is not None:
+            self._update_chip_view(self._state)
+
     def zoom_by(self, factor: float) -> None:
         """键盘上下键缩放：factor<1 放大（可见根数变少），factor>1 缩小。"""
         if self._n <= 0:
@@ -331,6 +545,7 @@ class KLineColumnWidget(QWidget):
         xr = self.main_vb.viewRange()[0]
         cur_span = max(float(xr[1]) - float(xr[0]), 1.0)
         new_span = max(12.0, min(cur_span * float(factor), max(self._n + 12.0, 300.0)))
+        self._zoom_span = new_span
         if self._follow_latest and self._hover_index is None:
             # 跟随最新时以右侧为锚，保持末根 K 线在视野内
             right = float(xr[1])
@@ -495,6 +710,8 @@ class KLineColumnWidget(QWidget):
         """键盘移动十字光标时强制整列重绘，避免旧光标竖线残影。"""
         try:
             plots = [self.plot_main, self.plot_turn, self.plot_dmi]
+            if hasattr(self, "plot_window"):
+                plots.append(self.plot_window)
             if hasattr(self, "plot_chips"):
                 plots.append(self.plot_chips)
             for plot in plots:
@@ -511,6 +728,7 @@ class KLineColumnWidget(QWidget):
         return float(vr[1]) >= (self._n - 1) - 1.0
 
     def _on_xrange_changed(self, *args) -> None:
+        self._update_window_box()
         if self._programmatic_range or self._n <= 0:
             return
         try:
@@ -589,12 +807,18 @@ class KLineColumnWidget(QWidget):
 
     # ---------------- state update ----------------
     def set_state(self, state: DisplayState) -> None:
-        prev_kind = self._state.feed_kind if self._state is not None else None
+        prev_state = self._state
+        prev_kind = prev_state.feed_kind if prev_state is not None else None
+        prev_code = prev_state.code if prev_state is not None else None
         kind_changed = prev_kind is not None and prev_kind != state.feed_kind
-        prev_hover = None if kind_changed else self._hover_index
+        code_changed = prev_code is not None and prev_code != state.code
+        reset_view = prev_kind is None or kind_changed or code_changed
+        prev_hover = None if reset_view else self._hover_index
+        is_history = bool((state.extra or {}).get("history_mode")) or state.feed_kind == "history"
         self._state = state
-        if prev_kind is None or kind_changed:
-            self._follow_latest = True
+        if reset_view:
+            self._follow_latest = not is_history
+            self._zoom_span = None
             prev_hover = None
         if self.timeframe == "daily":
             self._set_daily_state(state)
@@ -606,8 +830,11 @@ class KLineColumnWidget(QWidget):
             self._hover_index = max(0, min(int(prev_hover), self._n - 1))
         else:
             self._hover_index = None
-        if self._follow_latest or prev_kind is None or kind_changed:
-            self._apply_tail_range()
+        if self._follow_latest or reset_view:
+            if is_history and self.timeframe == "5m" and not self._follow_latest:
+                self._apply_head_range()
+            else:
+                self._apply_tail_range()
         self._update_y_ranges()
         if self._hover_index is not None:
             self._show_crosshair_at(self._hover_index)
@@ -615,6 +842,8 @@ class KLineColumnWidget(QWidget):
             self._clear_crosshair()
         self._update_info_label()
         self._position_info_label()
+        self.set_window_visible(is_history and self.timeframe == "5m")
+        self._update_window_box()
 
     def _set_daily_state(self, state: DisplayState) -> None:
         df = state.daily_df
@@ -710,6 +939,13 @@ class KLineColumnWidget(QWidget):
             self._set_dmi(df, ind)
             self._set_markers(state, df)
             self._update_chip_view(state)
+            if hasattr(self, "thumbnail_item"):
+                self.thumbnail_item.set_data(
+                    df["open"].to_numpy(dtype=float),
+                    df["high"].to_numpy(dtype=float),
+                    df["low"].to_numpy(dtype=float),
+                    df["close"].to_numpy(dtype=float),
+                )
         else:
             self.candles.set_data([], [], [], [], [])
             for item in self.boll_items.values():
@@ -727,6 +963,8 @@ class KLineColumnWidget(QWidget):
             self.time_axis.set_times([])
             self._clear_scatter()
             self._set_chip_profile(None)
+            if hasattr(self, "thumbnail_item"):
+                self.thumbnail_item.set_data([], [], [], [])
         self._n = n
 
     def _clear_boll_half_lines(self) -> None:
@@ -815,7 +1053,7 @@ class KLineColumnWidget(QWidget):
 
     def _update_chip_view(self, state: DisplayState) -> None:
         """用日线筹码算法计算右侧筹码分布，并按当前 5 分钟主图价格轴显示。"""
-        if self.timeframe != "5m":
+        if self.timeframe != "5m" or not self._chip_visible:
             return
         daily_df = state.daily_df
         if daily_df is None or len(daily_df) == 0:
@@ -912,7 +1150,6 @@ class KLineColumnWidget(QWidget):
         self._marker_ys = []
         extra = state.extra or {}
         show_manual = bool(extra.get("show_manual", True))
-        show_pred = bool(extra.get("show_predicted", True))
         labels: list[LabelRecord] = list(extra.get("labels", []))
         time_map: dict[pd.Timestamp, int] = {pd.Timestamp(ts): i for i, ts in enumerate(df.index)}
         highs = df["high"].to_numpy(dtype=float)
@@ -969,39 +1206,9 @@ class KLineColumnWidget(QWidget):
                     manual_sell_pts.append((x, apex_y))
         self.triangle_manual_buy.set_points(manual_buy_pts)
         self.triangle_manual_sell.set_points(manual_sell_pts)
-
-        pred_buy_x, pred_buy_y = [], []
-        pred_sell_x, pred_sell_y = [], []
-        if show_pred:
-            for sig in state.signals or []:
-                if sig.code != state.code:
-                    continue
-                try:
-                    ts = pd.Timestamp(sig.bar_time)
-                except Exception:
-                    continue
-                idx = time_map.get(ts)
-                if idx is None:
-                    continue
-                # 预测点也贴近对应 K 线，但与人工点错开距离，避免互相覆盖
-                y = marker_y(idx, sig.side, 1.75)
-                x = float(idx)
-                text = (
-                    f"预测 {'卖点' if sig.side == 'sell' else '买点'} ({sig.source})\n"
-                    f"时间: {ts:%Y-%m-%d %H:%M}\n价格: {float(sig.price):.2f}"
-                )
-                if sig.confidence is not None:
-                    text += f"\n置信度: {sig.confidence:.2f}"
-                self._pred_points.append((x, y, text))
-                self._marker_ys.append((x, y))
-                if sig.side == "buy":
-                    pred_buy_x.append(x)
-                    pred_buy_y.append(y)
-                else:
-                    pred_sell_x.append(x)
-                    pred_sell_y.append(y)
-        self.scatter_pred_buy.setData(pred_buy_x, pred_buy_y)
-        self.scatter_pred_sell.setData(pred_sell_x, pred_sell_y)
+        # 不再显示自动规则预测点，只保留人工标注
+        self.scatter_pred_buy.setData([], [])
+        self.scatter_pred_sell.setData([], [])
 
     # ---------------- info overlay ----------------
     def _info_values(self, idx: int) -> str:
@@ -1126,7 +1333,7 @@ class KLineColumnWidget(QWidget):
                 chart_plot = plot
                 break
         chip_rect = None
-        if hasattr(self, "plot_chips"):
+        if self._chip_visible and hasattr(self, "plot_chips"):
             chip_rect = self.plot_chips.sceneBoundingRect()
         in_chip = chip_rect is not None and chip_rect.contains(pos)
         if chart_plot is None and not in_chip:
@@ -1189,11 +1396,6 @@ class KLineColumnWidget(QWidget):
                         f"{lab.bar_time} | 点击价 {lab.click_price:.2f} | 中轨 {lab.boll_mid:.2f}"
                     )
                     break
-            if hover_text is None:
-                for px, py, text in self._pred_points:
-                    if abs(px - idx) <= 0.6 and self._price_near(y, py):
-                        hover_text = text.replace("\n", " | ")
-                        break
         if hover_text:
             cursor_pos = QtGui.QCursor.pos()
             QToolTip.showText(cursor_pos, hover_text, self)
@@ -1211,7 +1413,11 @@ class KLineColumnWidget(QWidget):
     def _on_main_left_clicked(self, x: float, y: float) -> None:
         if self.timeframe != "5m" or self._n <= 0 or self._state is None:
             return
-        idx = int(round(float(x)))
+        # 以十字线所在 K 线的 x 坐标落点，忽略点击的 y 价格
+        if self._hover_index is not None:
+            idx = int(self._hover_index)
+        else:
+            idx = int(round(float(x)))
         if idx < 0 or idx >= self._n:
             return
         self.bar_clicked.emit(idx, float(y), self.is_at_latest())

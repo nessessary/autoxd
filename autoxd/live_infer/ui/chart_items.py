@@ -259,6 +259,157 @@ class TimeAxisItem(pg.AxisItem):
         return out
 
 
+class WindowRangeViewBox(pg.ViewBox):
+    """滑动窗口总览条：只负责把拖动/点击转换为窗口平移（不缩放总览本身）。"""
+
+    sigWindowDragged = pyqtSignal(float)  # 数据坐标 x 方向增量
+    sigWindowClicked = pyqtSignal(float)  # 点击位置对应的数据坐标 x
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setMenuEnabled(False)
+        self.setMouseMode(pg.ViewBox.PanMode)
+        self.setMouseEnabled(x=False, y=False)
+
+    def mouseDragEvent(self, ev, axis=None):
+        if ev.button() == Qt.MouseButton.LeftButton:
+            cur = float(self.mapSceneToView(ev.scenePos()).x())
+            last = float(self.mapSceneToView(ev.lastScenePos()).x())
+            dx = cur - last
+            if math.isfinite(dx) and abs(dx) > 1e-9:
+                self.sigWindowDragged.emit(dx)
+            ev.accept()
+            return
+        ev.ignore()
+
+    def mouseClickEvent(self, ev):
+        if ev.button() == Qt.MouseButton.LeftButton:
+            x = float(self.mapSceneToView(ev.scenePos()).x())
+            if math.isfinite(x):
+                self.sigWindowClicked.emit(x)
+            ev.accept()
+            return
+        ev.ignore()
+
+    def wheelEvent(self, ev, axis=None):
+        ev.ignore()
+
+
+class KlineThumbnailItem(pg.GraphicsObject):
+    """滑动窗口总览条里的 K 线缩略图（全量数据压缩到条带内）。"""
+
+    def __init__(self):
+        super().__init__()
+        self._n = 0
+        self._x = np.array([], dtype=float)
+        self._o = np.array([], dtype=float)
+        self._h = np.array([], dtype=float)
+        self._l = np.array([], dtype=float)
+        self._c = np.array([], dtype=float)
+        self._bounds = QtCore.QRectF()
+        self._up_color = QtGui.QColor(config.COLORS.up)
+        self._down_color = QtGui.QColor(config.COLORS.down)
+        self._bg_color = QtGui.QColor(config.COLORS.background)
+
+    def set_data(self, opens, highs, lows, closes) -> None:
+        self.prepareGeometryChange()
+        o = np.asarray(opens, dtype=float)
+        h = np.asarray(highs, dtype=float)
+        l = np.asarray(lows, dtype=float)
+        c = np.asarray(closes, dtype=float)
+        n = min(len(o), len(h), len(l), len(c))
+        o, h, l, c = o[:n], h[:n], l[:n], c[:n]
+        mask = np.isfinite(o) & np.isfinite(h) & np.isfinite(l) & np.isfinite(c)
+        self._x = np.nonzero(mask)[0].astype(float)
+        o, h, l, c = o[mask], h[mask], l[mask], c[mask]
+        self._o, self._h, self._l, self._c = o, h, l, c
+        self._n = len(self._x)
+        if self._n > 0:
+            lo = float(np.min(l))
+            hi = float(np.max(h))
+            span = max(hi - lo, 1e-6)
+            y0, y1 = 0.08, 0.92
+            scale = (y1 - y0) / span
+            self._yo = y0 + (o - lo) * scale
+            self._yh = y0 + (h - lo) * scale
+            self._yl = y0 + (l - lo) * scale
+            self._yc = y0 + (c - lo) * scale
+            xmax = max(float(np.max(self._x)) + 4.0, 1.0)
+            self._bounds = QtCore.QRectF(-0.8, 0.0, xmax + 0.8, 1.0)
+        else:
+            self._bounds = QtCore.QRectF()
+        self.update()
+
+    def boundingRect(self):
+        return self._bounds
+
+    def paint(self, p, *args):
+        if self._n == 0:
+            return
+        width = 0.55
+        line_pen_up = QtGui.QPen(self._up_color)
+        line_pen_up.setWidthF(1.0)
+        line_pen_up.setCosmetic(True)
+        line_pen_down = QtGui.QPen(self._down_color)
+        line_pen_down.setWidthF(1.0)
+        line_pen_down.setCosmetic(True)
+        for i in range(self._n):
+            xi = float(self._x[i])
+            up = self._yc[i] >= self._yo[i]
+            color = self._up_color if up else self._down_color
+            pen = QtGui.QPen(color)
+            pen.setWidthF(1.0)
+            pen.setCosmetic(True)
+            p.setPen(pen)
+            p.drawLine(QtCore.QPointF(xi, self._yl[i]), QtCore.QPointF(xi, self._yh[i]))
+            body_top = max(self._yo[i], self._yc[i])
+            body_bottom = min(self._yo[i], self._yc[i])
+            if body_top - body_bottom < 0.008:
+                body_bottom = body_top - 0.008
+            rect = QtCore.QRectF(xi - width / 2.0, body_bottom, width, body_top - body_bottom)
+            p.setPen(pen)
+            p.setBrush(QtGui.QBrush(self._bg_color if up else color))
+            p.drawRect(rect)
+
+
+class SlidingWindowBoxItem(pg.GraphicsObject):
+    """总览条中只绘制当前可见区间的箱体矩形。"""
+
+    def __init__(self):
+        super().__init__()
+        self._xmin = 0.0
+        self._xmax = 1.0
+        self._bounds = QtCore.QRectF()
+        self._pen = QtGui.QPen(QtGui.QColor("#c8c8c8"))
+        self._pen.setWidthF(1.0)
+        self._pen.setCosmetic(True)
+        self._brush = QtGui.QBrush(QtGui.QColor(200, 200, 200, 48))
+
+    def set_window(self, xmin: float, xmax: float) -> None:
+        self.prepareGeometryChange()
+        self._xmin = float(xmin)
+        self._xmax = max(float(xmax), self._xmin + 1e-6)
+        self._bounds = QtCore.QRectF(self._xmin, 0.12, self._xmax - self._xmin, 0.76)
+        self.update()
+
+    def window_range(self) -> tuple[float, float]:
+        return self._xmin, self._xmax
+
+    def boundingRect(self):
+        return self._bounds
+
+    def paint(self, p, *args):
+        rect = QtCore.QRectF(
+            self._xmin,
+            0.12,
+            max(self._xmax - self._xmin, 1e-6),
+            0.76,
+        )
+        p.setPen(self._pen)
+        p.setBrush(self._brush)
+        p.drawRect(rect)
+
+
 class ClickableViewBox(pg.ViewBox):
     sigChartClicked = pyqtSignal(float, float)
     sigChartRightClicked = pyqtSignal(float, float)

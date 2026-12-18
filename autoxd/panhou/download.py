@@ -1,12 +1,16 @@
 #coding:utf8
 """同花顺 F10 页面下载器(Selenium)."""
+import os
+import shutil
 import time
 
 try:
     from selenium import webdriver
     from selenium.webdriver.chrome.options import Options
+    from selenium.webdriver.chrome.service import Service
 except Exception:
     webdriver = None
+    Service = None
 
 
 class DownThsHtml(object):
@@ -45,7 +49,16 @@ class DownThsHtml(object):
         if is_asyc:
             chrome_options.set_capability('pageLoadStrategy', 'none')
         try:
-            self.browser = webdriver.Chrome(options=chrome_options)
+            driver_path = os.environ.get('AUTOXD_CHROMEDRIVER', '').strip()
+            if not driver_path:
+                driver_path = shutil.which('chromedriver') or ''
+            if driver_path and Service is not None:
+                self.browser = webdriver.Chrome(
+                    service=Service(executable_path=driver_path),
+                    options=chrome_options,
+                )
+            else:
+                self.browser = webdriver.Chrome(options=chrome_options)
         except Exception as e:
             print(e.args, str(e), repr(e))
             print('run webdriver_update.py at administrator')

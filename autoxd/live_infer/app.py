@@ -19,6 +19,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         import pyqtgraph as pg
+        from PyQt6.QtGui import QIcon
         from PyQt6.QtWidgets import QApplication
     except Exception as exc:
         print(f"缺少依赖: {exc}", file=sys.stderr)
@@ -31,6 +32,9 @@ def main(argv: list[str] | None = None) -> int:
     pg.setConfigOptions(antialias=True, background=config.COLORS.background, foreground=config.COLORS.text)
 
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    app.setApplicationName("live_infer")
+    if config.APP_ICON_PATH.exists():
+        app.setWindowIcon(QIcon(str(config.APP_ICON_PATH)))
     app.setStyleSheet(APP_STYLE)
 
     controller = AppController()

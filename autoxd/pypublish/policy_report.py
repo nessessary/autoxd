@@ -20,9 +20,13 @@ def df_to_html_table(df: pd.DataFrame, color='white'):
         return '<p>no data</p>'
     # 找到img字段 ， 不需要在一起
     df_img_col_indexs = []
-    for i, v in enumerate(df.iloc[0]):
-        if os.path.isfile(str(v)):
-            df_img_col_indexs.append(i)
+    probe_rows = min(len(df), 100)
+    for i, col in enumerate(df.columns):
+        for v in df.iloc[:probe_rows, i]:
+            s = str(v).strip()
+            if s and s.lower() != 'nan' and os.path.isfile(s):
+                df_img_col_indexs.append(i)
+                break
     
     page = pyh.PyH('report')
     mytab = page << pyh.table()

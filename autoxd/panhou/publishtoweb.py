@@ -6,61 +6,89 @@ import pandas as pd
 import sys,shutil
 from autoxd import agl
 from autoxd.pypublish.publish import *
-#from pypublish import publish
-"""实现发布后的数据导入web的发布中, 为了不与老的冲突， 因此派生一个新的类"""
+
+PANHOU_DIR = os.path.dirname(os.path.abspath(__file__))
+HTML_DIR = os.path.join(PANHOU_DIR, 'html')
+
 
 class PublishToWeb(Publish):
-    """支持把本地的发布数据拷贝到web的发布目录
-    日期->title->content"""
-    def _clearPath(self):
-        """清空发布目录, 因为发布目录现在是写死的，因此不需要参数"""
-        cur_path = os.path.dirname(__file__)
-        path = cur_path + '/html'
-        shutil.rmtree(path)
-    def publish(self):
-        """拷贝到目标目录后清空发布目录"""
-        Publish.publish(self)
-        #提取title
-        #文件与publish里的路径相同
-        fname = self.redirect_fname
-        f = open(fname, "r", encoding='utf-8')
-        output = f.readlines()
-        f.close()
-        title = ''
-        for n in output:
-            count = 0
-            for c in n:
-                if ord(c)>128:
-                    #发现中文
-                    title = n.replace('\n','')
-                    break
-        assert(title != '')#标题必须包括中文 resort_fn需要打印一行中文
-        dirPublish = 'E:/workc/MyWorkSource/wk/stocksign/static/publish/'
-        dirPublish = 'c:/workc/MyWorkSource/wk/stocksign/static/publish/'
-        dirPublish += agl.CurDay()+'/'+title
-        try:
-            shutil.copytree(os.getcwd()+'\\html\\', dirPublish)
-            print('output tp dir => %s'%(dirPublish))
-        except:
-            print('覆盖不支持, 一天只跑一次')
+    """发布到盘后目录下的 html/，可选自动弹出浏览器。"""
 
-        #清空发布目录, 因为在publish之前清空的话log.txt还处于打开状态
-        self._clearPath()
+    def __init__(self, *args, **kwargs):
+        # Publish 内部使用相对 cwd 的 html 路径，这里固定到盘后目录
+        info = publishinfo()
+        name = os.path.basename(info[0]).replace('.py', '')
+        module = str(info[1]).replace('<', '').replace('>', '')
+        name = ''.join(ch for ch in (name + '_' + module) if ch not in '\\/:*?"<>|')
+        old_cwd = os.getcwd()
+        os.makedirs(PANHOU_DIR, exist_ok=True)
+        os.chdir(PANHOU_DIR)
+        try:
+            super(PublishToWeb, self).__init__(*args, **kwargs)
+        finally:
+            os.chdir(old_cwd)
+        self.name = name
+        self.path = HTML_DIR + os.sep
+        self.redirect_fname = os.path.join(HTML_DIR, os.path.basename(self.redirect_fname))
+        self._report_dir_ready = False
+
+    def _clearPath(self):
+        shutil.rmtree(HTML_DIR, ignore_errors=True)
+
+    def use_log_title(self):
+        """读取重定向日志中的中文标题，并把本次输出切换到 html/日期/标题/ 目录。"""
+        if getattr(self, '_report_dir_ready', False):
+            return
+        title = ''
+        try:
+            self.logfile.flush()
+            with open(self.redirect_fname, 'r', encoding='utf-8') as f:
+                for line in f:
+                    if any(ord(c) > 128 for c in line):
+                        title = line.strip()
+                        break
+        except Exception:
+            title = ''
+        safe_title = ''.join(ch for ch in title if ch not in '\\/:*?"<>|').strip()
+        if not safe_title:
+            safe_title = self.name
+        report_dir = os.path.join(HTML_DIR, agl.CurDay(), safe_title)
+        os.makedirs(report_dir, exist_ok=True)
+        old_redirect = self.redirect_fname
+        try:
+            self.logfile.flush()
+            self.logfile.close()
+        except Exception:
+            pass
+        new_log = os.path.join(report_dir, 'log' + str(os.getpid()) + '.txt')
+        try:
+            if os.path.isfile(old_redirect):
+                if os.path.isfile(new_log):
+                    os.remove(new_log)
+                shutil.move(old_redirect, new_log)
+        except Exception:
+            pass
+        self.logfile = open(new_log, 'a', encoding='utf-8')
+        sys.stdout = self.logfile
+        self.redirect_fname = new_log
+        self.path = report_dir + os.sep
+        self._report_dir_ready = True
+
+    def publish(self):
+        self.use_log_title()
+        Publish.publish(self)
+        fname = self.path + self.name + str(os.getpid()) + '.html'
+        print('output html => %s' % fname)
+
 
 class PublishToWebEx(PublishToWeb):
     def __init__(self, publish_name):
-        dirPublish = 'c:/workc/MyWorkSource/wk/stocksign/static/publish/'
-        self.dirPublish = dirPublish + '/' + publish_name
-        publish.Publish.__init__(self, is_run_shell=False)
+        self.publish_name = publish_name
+        super(PublishToWebEx, self).__init__(is_run_shell=False)
+
     def publish(self):
-        publish.Publish.publish(self)
-        #先拷贝到目标目录再清空中间目录
-        html_dir = os.getcwd()+'\\html\\'
-        if os.path.exists(self.dirPublish):
-            agl.removeDir(self.dirPublish)
-            os.rmdir(self.dirPublish)
-        shutil.copytree(html_dir, self.dirPublish)
-        agl.removeDir(html_dir)
+        Publish.publish(self)
+
 
 import unittest
 class mytest(unittest.TestCase):

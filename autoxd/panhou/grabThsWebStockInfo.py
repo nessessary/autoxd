@@ -146,6 +146,22 @@ def filter_htmlstr(s):
     return s
 
 
+def extract_concept_field(content):
+    """从概要页 td 文本中提取概念字段值。
+
+    同花顺旧页面为“概念贴合度排名：...”，新页面改为“概念行情贴合度：...”。
+    return: str or None
+    """
+    if content is None:
+        return None
+    s = str(content).replace('详情>>', '').replace('详情>', '')
+    s = filter_htmlstr(s)
+    m = re.match(r'^概念(?:行情)?贴合度(?:排名)?[:：]?(.*)$', s)
+    if m is None:
+        return None
+    return m.group(1).strip()
+
+
 class GrabThsWeb:
     """获取同花顺全部基本面信息F10， 并输出为一个pd.DataFrame"""
     table_names = ['概要','新闻','解禁','历次股本变动','盈利预测', '详细指标预测', \
@@ -452,9 +468,18 @@ class GrabThsWeb:
             content = content.replace('详情>>', '')
             content = content.replace('详情>', '')
             content = filter_htmlstr(content)
-            if content.find('概念贴合度排名：')>=0:
-                b = content.split('：')
-                a += b
+            concept_val = extract_concept_field(content)
+            if concept_val is not None and concept_val != '':
+                key_idx = None
+                for j, x in enumerate(a):
+                    if x in ('概念贴合度排名', '概念行情贴合度'):
+                        key_idx = j
+                        break
+                if key_idx is not None:
+                    a[key_idx] = '概念贴合度排名'
+                    a[key_idx + 1] = concept_val
+                else:
+                    a += ['概念贴合度排名', concept_val]
             if content.find('财务分析') == 0:
                 b = content.split('：')
                 a += b
@@ -886,8 +911,9 @@ def main(args):
     part = parse_args(args)
     os.environ['AUTOXD_THS_PART'] = part
     print('THS download part=%s' % (part or '-'))
-    if part:
-        # 分机下载只写 per-stock 缓存, 不重建 huge_dict(本地合并后再重建)
+    limit = int(os.environ.get('AUTOXD_THS_LIMIT', '0') or 0)
+    if part or limit > 0:
+        # 分机/限量下载只写 per-stock 缓存, 不重建 huge_dict(本地合并后再重建)
         GrabThsWeb().Run()
     else:
         ReDownloadAllDatas()

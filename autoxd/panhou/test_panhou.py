@@ -188,6 +188,16 @@ class ThsParsingAndStorageTest(unittest.TestCase):
                          ('解禁日期', 6))
         self.assertEqual(g.getTableRow('none', {'解禁日期': 6}), ('', 0))
         self.assertEqual(g.ReMatch(r'(\d+)-(\d+)', '12-34'), ('12', '34'))
+        # 概要页概念字段：旧标签 + 新标签
+        self.assertEqual(
+            g.extract_concept_field('概念贴合度排名：人工智能，算力详情>>'),
+            '人工智能，算力',
+        )
+        self.assertEqual(
+            g.extract_concept_field('概念行情贴合度: 超级品牌,参股银行,绿色电力详情>>'),
+            '超级品牌,参股银行,绿色电力',
+        )
+        self.assertIsNone(g.extract_concept_field('所属申万行业：电子'))
         self.assertEqual(g.parse_args(['--part', '1/4']), '1/4')
         self.assertEqual(g.parse_args(['--part=3/8']), '3/8')
         self.assertEqual(g.parse_args([]), '')
@@ -294,6 +304,17 @@ class ThsParsingAndStorageTest(unittest.TestCase):
         self.assertIn('银行', inst.getCodeBankuais('600000'))
         self.assertEqual(inst.getPjSylTable().iloc[0]['最小扣非市盈率'], 8.0)
         self.assertEqual(inst.getHySyl('银行'), 8.0)
+
+        # 分红融资是 table_names 中固定表，不能用 getDf(-1)（-1 是概念表）
+        oc = thsstockinfo.StockInfoThs.ThsOneCode({
+            '概念': pd.DataFrame({'概念': ['人工智能'], 'code': ['600000']}),
+            '分红融资': pd.DataFrame({
+                '分红方案说明': ['10派1元'], 'A股除权除息日': ['2025-06-01'],
+            }),
+        })
+        fh = oc.get_fenhong()
+        self.assertEqual(len(fh), 1)
+        self.assertEqual(float(fh.iloc[0, 1]), 1.0)
 
         avg, sub = thsstockinfo.StockInfoThs.getGnAvgSyl(
             inst.d['概要'].copy(), '人工智能')
@@ -566,6 +587,13 @@ class PolicyAndReportTest(unittest.TestCase):
         self.assertEqual(out.iloc[0]['code'], '300001')
         self.assertTrue(all(out['市盈率动态'] < 10000))
         self.assertTrue(all('ST' not in str(x) for x in out['name']))
+        # 净利润为负/亏损的股票要从 four最低 剔除
+        df_neg = df.copy()
+        df_neg['净利润'] = ['1亿元', '1亿元', '-2亿元同比下降', '亏损', '--']
+        out_neg = tfa.resort_four(df_neg)
+        self.assertNotIn('300001', out_neg['code'].tolist())
+        self.assertNotIn('000002', out_neg['code'].tolist())
+        self.assertEqual(set(out_neg['code']), {'600000', '600001'})
 
         out = tfa.resort_four_small(df.copy())
         self.assertEqual(out.iloc[0]['code'], '300001')

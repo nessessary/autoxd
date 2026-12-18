@@ -164,6 +164,18 @@ def resort_fourandsyl_small(df):
     #df = df.sort_values(by=['four'])
     df = df.head(50)
     return df
+def _is_negative_net_profit(value):
+    """判断概要表“净利润”字段是否为负。"""
+    s = str(value).strip().replace(',', '')
+    m = re.match(r'^([+-]?\d+(?:\.\d+)?)', s)
+    if m is not None:
+        try:
+            return float(m.group(1)) < 0
+        except Exception:
+            pass
+    return '亏损' in s
+
+
 def resort_four(df):
     """按four顺序"""
     if 0: df = pd.DataFrame
@@ -172,6 +184,9 @@ def resort_four(df):
     df = df[df['name'].map(lambda x: str(x).find('ST')<0)]
     #剔除负市盈率（负PE在_calc_fours中被设为10000）
     df = df[df['市盈率动态'] < 10000]
+    #剔除净利润为负的股票
+    if '净利润' in df.columns:
+        df = df[~df['净利润'].map(_is_negative_net_profit)]
     df = df.sort_values(by=['four'])
     #df = df.iloc[20:70]
     df = df.head(100)
@@ -479,7 +494,7 @@ class findZhuangGu:
         return df
 def run_all_fn():
     global i
-    p = policy.WatchFours(is_show_in_webbrowser=False, four_history_day=30)
+    p = policy.WatchFours(is_show_in_webbrowser=True, four_history_day=30)
     p.setDays([1, 5, 10, 20])
 
     #p.outputUseJbm(resort_ChengZhangNenLi)  #成长能力
@@ -499,7 +514,7 @@ def run_all_fn():
     p.setDays( [1, 5,10,20,60])
     p.output(resort_four)
     # 预测市盈率(按板块, 数据来自F10盈利预测)
-    p.output_table(lambda: resort_yc(p.ths.getDf(0)), title='预测市盈率')
+    p.output_table(lambda: resort_yc(p.ths.getDf(0)), title='预测市盈率', with_images=True)
     #p.output(resort_fourandsyl)
     #p.output(resort_four_history)
     
@@ -575,7 +590,7 @@ def run_zhidingyi():
     global bankuais
     bankuais = ['自选股']
     bankuais = ['储能']
-    p = policy.WatchFours(is_show_in_webbrowser=False)#因为输出目录和publish的默认目录已经不一致
+    p = policy.WatchFours(is_show_in_webbrowser=True)#因为输出目录和publish的默认目录已经不一致
     for i in range(len(bankuais)):
         p.output(resort_bankuai)
 

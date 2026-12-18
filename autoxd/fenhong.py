@@ -80,7 +80,7 @@ def _convert_stockchange(df):
 
 def _dump():
     ths = thsstockinfo.createThs()
-    df_fenhong = ths.getDf(-1)
+    df_fenhong = ths.getDf(ths.getTableName().index('分红融资'))
     df_fenhong = _convert_fenhong(df_fenhong)
     fname = enum.fname_fenhong
     df_fenhong.to_csv(fname,index=False)

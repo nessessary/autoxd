@@ -646,7 +646,7 @@ class StockInfoThs:
             """获取分红记录 (说明, 股， 派现，除权日)
             分红表有时候更新不及时， 可能需要等待
             return: df columns('股，现金, 日期')"""
-            df = self.getDf(-1)
+            df = self.d.get('分红融资', pd.DataFrame())
             #获取分红表
             df_fenhong = pd.DataFrame([])#股，现金, 日期
             for i in range(len(df)):

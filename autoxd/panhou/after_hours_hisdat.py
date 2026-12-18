@@ -9,6 +9,8 @@ from autoxd.warp_pytdx import getHisdat, create as create_tdx
 from autoxd import mysql
 #from progressbar import ProgressBar
 from tqdm import tqdm
+import shutil
+import sys
 import time
 from autoxd.agl import DateDec, CurDay
 from autoxd import agl
@@ -41,6 +43,22 @@ def is_valid_datetime(str_date):
     return False
 
 
+def _tqdm_progress(iterable):
+    """固定窄列宽 ASCII 进度条，避免终端宽度/Unicode 块字符导致换行。"""
+    try:
+        cols = int(shutil.get_terminal_size(fallback=(80, 20)).columns)
+    except Exception:
+        cols = 80
+    ncols = max(20, min(60, cols - 2))
+    return tqdm(
+        iterable,
+        ncols=ncols,
+        dynamic_ncols=False,
+        ascii=True,
+        file=sys.stdout,
+    )
+
+
 def get_hisdat_to_mysql():
     """用pytdx下载日线保存到mysql"""
     codes = stock.get_codes() + stock.get_dapan_codes()
@@ -60,7 +78,7 @@ def get_hisdat_to_mysql():
     cur_day_int = agl.DateToInt(cur_day)
 
     fail_count = 0
-    for code in tqdm(codes):
+    for code in _tqdm_progress(codes):
 
         # check if haved
         last_day = mysql.getLastHisdatDay(code)
