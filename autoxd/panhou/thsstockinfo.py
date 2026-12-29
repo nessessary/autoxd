@@ -132,12 +132,20 @@ class StockInfoThs:
             syls = []
             for code in codes:
                 row = df[df['code'] == code]
+                if len(row) == 0:
+                    continue
                 syl = row['市盈率动态'].values[0]
                 if syl is None or (isinstance(syl, str) and (syl.find('nan') >= 0 or syl.find('亏损') >= 0 or syl.find('未公布') >= 0)):
                     syl = row['市盈率静态'].values[0]
                 if isinstance(syl, str) and (syl.find('nan') >= 0 or syl.find('亏损') >= 0 or syl.find('未公布') >= 0):
                     continue    #不统计亏损
-                syl = float(syl)
+                try:
+                    syl = float(syl)
+                except Exception:
+                    continue
+                # 与 getHySyl 口径一致：亏损/异常值(10000)和极端高市盈率不参与均值，避免板块均值被抬高
+                if not np.isfinite(syl) or syl <= 0 or syl >= 1000:
+                    continue
                 syls.append(syl)
                     
             syls = np.array(syls)
@@ -238,6 +246,13 @@ class StockInfoThs:
         for i,k in enumerate(grabThsWebStockInfo.GrabThsWeb.table_names):
             d[k] = self.getDf_Code(i, code)
         return d
+    @staticmethod
+    def _is_report_forecast_concept(name):
+        """过滤“2026三季报预增/中报预增”等阶段性业绩预告概念。"""
+        s = str(name)
+        return ('预增' in s or '预减' in s or '预盈' in s or '预亏' in s) and (
+            '一季报' in s or '中报' in s or '季报' in s or '年报' in s)
+
     def getBankuais(self):
         """获取全部的板块和概念,  及板块包含的股票代码
         return: dict[code]=bankuais , dict[bankuai]=codes"""
@@ -253,7 +268,8 @@ class StockInfoThs:
                 and '概念' in concept_df.columns and 'code' in concept_df.columns:
             for c, grp in concept_df.groupby('code'):
                 vals = [str(x).strip() for x in grp['概念'].tolist()]
-                vals = [x for x in vals if x not in ('', 'nan', 'None')]
+                vals = [x for x in vals if x not in ('', 'nan', 'None')
+                        and not self._is_report_forecast_concept(x)]
                 if vals:
                     code_concepts[str(c)] = vals
 
@@ -266,6 +282,7 @@ class StockInfoThs:
                 gainians = list(code_concepts[code])
             elif has_concept:
                 gainians = [x.strip() for x in str(row.get(concept_col, '')).split('，')]
+                gainians = [x for x in gainians if not self._is_report_forecast_concept(x)]
             else:
                 gainians = []
             e_str = '...'
@@ -332,6 +349,13 @@ class StockInfoThs:
             print('从', start_day, '开始 到', end_day)
         hy = self.getCodeBankuais(code)
         df_hisdat = stock.getHisdatDataFrame(code, start_day, end_day)
+        df_overview = self.getDf_Code(0, code)
+        industry_names = set()
+        if len(df_overview) > 0 and '所属申万行业' in df_overview.columns:
+            industry_names = {
+                x.strip() for x in str(df_overview['所属申万行业'].iloc[0]).split(',')
+                if x.strip()
+            }
         df_bankuai = pd.DataFrame(columns=['bankuai', 'beta', 'val'])	#把板块名称和beta值记录起来
         for i, s in enumerate(hy):
             if len(s) == 0:
@@ -349,11 +373,26 @@ class StockInfoThs:
             #集成板块名称和beta结果
             df_bankuai.loc[i] = [s, df_betas['beta'].var(), df_betas['beta'].tolist()[-1]]
 
-        if pd.isnull(df_bankuai['beta']).all() == True:
+        beta_vals = pd.to_numeric(df_bankuai['beta'], errors='coerce')
+        valid = beta_vals[np.isfinite(beta_vals)]
+        if len(valid) == 0:
             raise myenum.FenshiBetaTinPaiException
-        bankuai = df_bankuai.iloc[np.argmin(df_bankuai['beta'])]['bankuai']
+        # 优先使用申万行业分类；若行业指数的拟合仅略差于概念板块则保持行业名称，
+        # 避免主板块被偶然相关性更高的概念（如毫米波雷达）替换。
+        best_idx = valid.idxmin()
+        chosen_idx = best_idx
+        industry_rows = df_bankuai[df_bankuai['bankuai'].isin(industry_names)].copy()
+        if len(industry_rows) > 0:
+            industry_rows['_beta_num'] = pd.to_numeric(industry_rows['beta'], errors='coerce')
+            industry_valid = industry_rows[np.isfinite(industry_rows['_beta_num'])]
+            if len(industry_valid) > 0:
+                ind_idx = industry_valid['_beta_num'].idxmin()
+                if float(industry_valid.loc[ind_idx, '_beta_num']) <= float(valid.loc[best_idx]) * 1.25:
+                    chosen_idx = ind_idx
+        chosen = df_bankuai.loc[chosen_idx]
+        bankuai = chosen['bankuai']
         if is_report:
-            print(df_bankuai.sort(columns=['beta']))
+            print(df_bankuai.sort_values(by=['beta']))
             print('result: ', bankuai)
         #涨幅分布
         codes = self.getBankuaiCodes(bankuai)
@@ -368,7 +407,7 @@ class StockInfoThs:
                 print(df.describe())
                 print(df['type'].value_counts())
 
-        return (df_bankuai.iloc[np.argmin(df_bankuai['beta'])]['val'], bankuai,df)
+        return (chosen['val'], bankuai, df)
     @staticmethod
     def getHyAvgSyl(df, hy):
         """获取行业平均市盈率

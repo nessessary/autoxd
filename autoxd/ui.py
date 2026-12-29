@@ -471,6 +471,32 @@ def test_drawFenshi():
     df_fenshi = stock.FenshiEx(code, is_fuquan=True).df
     drawFenshi(pl, df_fenshi)
 ######根据pandas来画图
+KLINE_MAX_YEARS = 6
+
+
+def _clip_kline_recent_years(df, end=None, years=KLINE_MAX_YEARS):
+    """K线图最多展示最近N年，保持末尾日期不变。"""
+    if df is None or len(df) == 0:
+        return df
+    try:
+        idx = pd.to_datetime(df.index)
+    except Exception:
+        return df
+    if end is None:
+        valid_idx = idx[idx.notna()]
+        if len(valid_idx) == 0:
+            return df
+        end = valid_idx.max()
+    else:
+        end = pd.Timestamp(end)
+    start = pd.Timestamp(end) - pd.DateOffset(years=int(years))
+    mask = idx >= start
+    try:
+        return df.loc[mask]
+    except Exception:
+        return df
+
+
 def drawKline(pl, df_code, df_dp=None, df_bk=None, title=None, df_syl=None, legend2=None):
     """画个股k线图
     pl: 自定义pl
@@ -481,6 +507,24 @@ def drawKline(pl, df_code, df_dp=None, df_bk=None, title=None, df_syl=None, lege
     legend2: 标识, 不支持中文
     """
     if 0: pl = plt
+    # 最多只画最近6年的数据，并保持所有子图字段日期范围一致
+    end_dates = []
+    for obj in (df_code, df_dp, df_bk, df_syl):
+        if obj is None:
+            continue
+        try:
+            if len(obj) > 0:
+                idx = pd.to_datetime(obj.index)
+                idx = idx[idx.notna()]
+                if len(idx):
+                    end_dates.append(idx.max())
+        except Exception:
+            pass
+    end = max(end_dates) if end_dates else None
+    df_code = _clip_kline_recent_years(df_code, end)
+    df_dp = _clip_kline_recent_years(df_dp, end)
+    df_bk = _clip_kline_recent_years(df_bk, end)
+    df_syl = _clip_kline_recent_years(df_syl, end)
     pl.figure
     # 上下两个子图使用同一个 x 范围
     first_days = [df_code.index[0]]

@@ -144,7 +144,7 @@ def resort_bankuai(df):
 def resort_four_high(df):
     print('four 最高')
     df = df.sort_values(by=['four'], ascending=False)
-    df = df.head(50)
+    df = df.head(30)
     return df
 
 def resort_four_small(df):
@@ -154,7 +154,7 @@ def resort_four_small(df):
     # 剔除负市盈率（负PE在_calc_fours中被设为10000）
     df = df[df['市盈率动态'] < 10000]
     df = df.sort_values(by=['four'])
-    df = df.head(50)
+    df = df.head(30)
     return df
 def resort_fourandsyl_small(df):
     print('短线市盈率four综合排序')
@@ -162,18 +162,66 @@ def resort_fourandsyl_small(df):
     df.loc[:,'sort'] = df['four']/df['市盈率动态']
     df = df.sort_values(by=['sort'])
     #df = df.sort_values(by=['four'])
-    df = df.head(50)
+    df = df.head(30)
     return df
-def _is_negative_net_profit(value):
-    """判断概要表“净利润”字段是否为负。"""
+FOUR_MIN_NET_PROFIT_YI = 1.0  # four最低：最低累计净利润门槛（亿元），过滤微利/不赚钱公司
+
+
+def _parse_net_profit(value):
+    """解析概要表“净利润”字段，返回 (净利润数值:亿元, 同比增速%)。
+
+    真实数据形如:
+      391.86亿元同比增长12.51%
+      -1.12亿元同比下降1502.61%
+    """
     s = str(value).strip().replace(',', '')
-    m = re.match(r'^([+-]?\d+(?:\.\d+)?)', s)
+    if not s or s.lower() in ('nan', 'none', '--'):
+        return None, None
+    if '亏损' in s:
+        return None, None
+    amount = None
+    m = re.match(r'^([+-]?\d+(?:\.\d+)?)\s*(亿|万)?', s)
     if m is not None:
         try:
-            return float(m.group(1)) < 0
+            amount = float(m.group(1))
+            unit = m.group(2)
+            if unit == '万':
+                amount = amount / 10000.0
         except Exception:
-            pass
-    return '亏损' in s
+            amount = None
+    growth = None
+    mg = re.search(r'增长\s*([+-]?\d+(?:\.\d+)?)\s*%', s)
+    if mg is not None:
+        try:
+            growth = float(mg.group(1))
+        except Exception:
+            growth = None
+    else:
+        md = re.search(r'下降\s*([+-]?\d+(?:\.\d+)?)\s*%', s)
+        if md is not None:
+            try:
+                growth = -abs(float(md.group(1)))
+            except Exception:
+                growth = None
+    return amount, growth
+
+
+def _is_net_profit_growing(value):
+    """净利润达到最低盈利门槛且同比增长（严格大于0）才保留。"""
+    amount, growth = _parse_net_profit(value)
+    if amount is None or amount < FOUR_MIN_NET_PROFIT_YI:
+        return False
+    if growth is None or growth <= 0:
+        return False
+    return True
+
+
+def _is_negative_net_profit(value):
+    """判断概要表“净利润”字段是否为负。"""
+    amount, _ = _parse_net_profit(value)
+    if amount is not None:
+        return amount < 0
+    return '亏损' in str(value)
 
 
 def resort_four(df):
@@ -184,12 +232,12 @@ def resort_four(df):
     df = df[df['name'].map(lambda x: str(x).find('ST')<0)]
     #剔除负市盈率（负PE在_calc_fours中被设为10000）
     df = df[df['市盈率动态'] < 10000]
-    #剔除净利润为负的股票
+    #只保留赚钱且净利润同比增长的股票
     if '净利润' in df.columns:
-        df = df[~df['净利润'].map(_is_negative_net_profit)]
+        df = df[df['净利润'].map(_is_net_profit_growing)]
     df = df.sort_values(by=['four'])
     #df = df.iloc[20:70]
-    df = df.head(100)
+    df = df.head(30)
     return df
 def resort_four_history(df: pd.DataFrame):
     """之前n天里four最低排序"""
@@ -199,7 +247,7 @@ def resort_four_history(df: pd.DataFrame):
     #剔除负市盈率（负PE在_calc_fours中被设为10000）
     df = df[df['市盈率动态'] < 10000]
     df = df.sort_values(by=['four_history'])
-    df = df.head(50)
+    df = df.head(30)
     return df        
     
 def resort_four_baimagu(df):
@@ -210,7 +258,7 @@ def resort_four_baimagu(df):
     #剔除负市盈率（负PE在_calc_fours中被设为10000）
     df = df[df['市盈率动态'] < 10000]
     df = df.sort_values(by=['four'])
-    df = df.head(50)
+    df = df.head(30)
     return df
 def resort_four_lanchou(df):
     """按four顺序, 蓝筹"""
@@ -220,7 +268,7 @@ def resort_four_lanchou(df):
     #剔除负市盈率（负PE在_calc_fours中被设为10000）
     df = df[df['市盈率动态'] < 10000]
     df = df.sort_values(by=['four'])
-    df = df.head(50)
+    df = df.head(30)
     return df
 def resort_fourandsyl(df):
     print('市盈率four综合排序')
@@ -228,7 +276,7 @@ def resort_fourandsyl(df):
     df.loc[:,'sort'] = df['four']/df['市盈率动态']
     df = df.sort_values(by=['sort'])
     #df = df.sort_values(by=['four'])
-    df = df.head(50)
+    df = df.head(30)
     return df
 def resort_syl(df):
     """只找市盈率低于20的个股"""
@@ -242,7 +290,7 @@ def resort_syl(df):
     #df.loc[:,'sort'] = df['four']*df['市盈率动态']
     df.loc[:,'sort'] = df['市盈率动态']/df['市值(亿)']
     df = df.sort_values(by=['sort'])
-    df = df.head(50)
+    df = df.head(30)
     return df
 def resort_jll(df):
     """找到净利润增长高的个股"""
@@ -255,7 +303,7 @@ def resort_jll(df):
         return -1
     df['净利润增长'] = df['净利润'].map(get_jll_zhengzhang)
     df = df.sort_values(by=['净利润增长'], ascending=False)
-    df = df.head(50)
+    df = df.head(30)
     return df
 
 def resort_syl_cyb(df):
@@ -286,7 +334,7 @@ def resort_small(df):
     df = df[df['市盈率动态'] <= 40]
     df.loc[:,'sort'] = df['four']/df['市盈率动态']
     df = df.sort_values(by=['sort'])
-    df = df.head(50)
+    df = df.head(30)
     return df
 def resort_shizhi_big(df):
     """市值大"""
@@ -295,7 +343,7 @@ def resort_shizhi_big(df):
     df = df[df['市盈率动态'] <= 20]
     df.loc[:,'sort'] = df['four']/df['市盈率动态']
     df = df.sort_values(by=['sort'])
-    df = df.head(100)
+    df = df.head(30)
     return df
 def resort_zero(df):
     """在0附近"""
@@ -305,13 +353,13 @@ def resort_zero(df):
     df = df[df['four']>0]
     df.loc[:,'sort'] = df['four']/df['市盈率动态']
     df = df.sort_values(by=['sort'])
-    df = df.head(50)
+    df = df.head(30)
     return df
 def resort_beta(df):
     print('根据beta小的排序')
     df = df[df['beta'] < 0]
     df = df.sort_values(by=['beta'])
-    df = df.head(50)
+    df = df.head(30)
     return df
 def resort_peg(df):
     """peg越小越好"""
@@ -323,7 +371,7 @@ def resort_peg(df):
     #df = df[df['市值(亿)'] > 200]
     df = df[df['peg']>0]
     df = df.sort_values(by=['peg'])
-    df = df.head(50)
+    df = df.head(30)
     return df
 def resort_ChengZhangNenLi(df):
     """财务概况.财务诊断.成长能力"""
@@ -337,7 +385,7 @@ def resort_ChengZhangNenLi(df):
     #已经没有成长能力这个字段了， 可能是之前同花顺数据下载时删除了一些选项
     df['成长能力'] = df['成长能力'].astype(float)
     df = df.sort_values(by=['成长能力'], ascending=False)
-    df = df.head(50)
+    df = df.head(30)
     return df
 
 def resort_tupo(df):
@@ -358,7 +406,7 @@ def resort_chip(df:pd.DataFrame):
         df[col] = df[col].astype(float)
         df = df[df[col] > 10]
         df = df.sort_values(by=['four'], ascending=False)
-        df = df.head(50)
+        df = df.head(30)
         return df
     return None
 
@@ -416,7 +464,7 @@ def resort_yc(df2: pd.DataFrame):
     # sort df
     df = df[df['yc_pe']>3]
     df = df.sort_values(by=['yc_pe'], ascending=True)
-    #df = df.head(50)
+    #df = df.head(30)
     
     # 各板块预测市盈率最低的一只
     records = []
@@ -490,7 +538,7 @@ class findZhuangGu:
         df_result.columns = ['code', '5日振幅']
         df = pd.merge(df, df_result)
         df = df.sort_values(by='5日振幅', ascending=False)
-        df = df.head(50)
+        df = df.head(30)
         return df
 def run_all_fn():
     global i
@@ -513,8 +561,8 @@ def run_all_fn():
 
     p.setDays( [1, 5,10,20,60])
     p.output(resort_four)
-    # 预测市盈率(按板块, 数据来自F10盈利预测)
-    p.output_table(lambda: resort_yc(p.ths.getDf(0)), title='预测市盈率', with_images=True)
+    # 不处理三季报预增
+    #p.output_table(lambda: resort_yc(p.ths.getDf(0)), title='预测市盈率', with_images=True)
     #p.output(resort_fourandsyl)
     #p.output(resort_four_history)
     

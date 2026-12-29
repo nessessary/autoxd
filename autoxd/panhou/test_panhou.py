@@ -579,7 +579,7 @@ class PolicyAndReportTest(unittest.TestCase):
             '财务分析': ['蓝筹', '', '蓝筹', '', '蓝筹'],
             '净资产收益率': ['25%', '5%', '22%', '15%', '30%'],
             '价格筹码比值': [0.95, 0.8, 5.0, 0.95, 0.8],
-            '净利润': ['同比增长20%', '同比下降', '同比增长50%', '同比增长10%', '同比增长5%'],
+            '净利润': ['1亿元同比增长20%', '1亿元同比下降', '2亿元同比增长50%', '1亿元同比增长10%', '1亿元同比增长5%'],
             '总市值': ['1000亿'] * 5,
             '总股本': ['10亿'] * 5,
         })
@@ -587,13 +587,27 @@ class PolicyAndReportTest(unittest.TestCase):
         self.assertEqual(out.iloc[0]['code'], '300001')
         self.assertTrue(all(out['市盈率动态'] < 10000))
         self.assertTrue(all('ST' not in str(x) for x in out['name']))
-        # 净利润为负/亏损的股票要从 four最低 剔除
+        # 净利润为负/亏损或同比下降的股票要从 four最低 剔除，只保留赚钱且净利润增长的
         df_neg = df.copy()
-        df_neg['净利润'] = ['1亿元', '1亿元', '-2亿元同比下降', '亏损', '--']
+        df_neg['净利润'] = [
+            '1亿元同比增长10%',
+            '1亿元同比下降5%',
+            '-2亿元同比增长20%',
+            '亏损',
+            '1.5亿元同比增长8%',
+        ]
         out_neg = tfa.resort_four(df_neg)
         self.assertNotIn('300001', out_neg['code'].tolist())
         self.assertNotIn('000002', out_neg['code'].tolist())
         self.assertEqual(set(out_neg['code']), {'600000', '600001'})
+        # 真实同花顺概要字符串：盈利且达到规模、正增长通过；微利/亏损/下降/缺失剔除
+        self.assertTrue(tfa._is_net_profit_growing('2.26亿元同比增长27.82%'))
+        self.assertTrue(tfa._is_net_profit_growing('9.71亿元同比增长349.42%'))
+        self.assertFalse(tfa._is_net_profit_growing('0.57亿元同比增长36.65%'))
+        self.assertFalse(tfa._is_net_profit_growing('-239.44亿元同比增长14.53%'))
+        self.assertFalse(tfa._is_net_profit_growing('1.12亿元同比下降5.2%'))
+        self.assertFalse(tfa._is_net_profit_growing('--'))
+        self.assertFalse(tfa._is_net_profit_growing('亏损'))
 
         out = tfa.resort_four_small(df.copy())
         self.assertEqual(out.iloc[0]['code'], '300001')

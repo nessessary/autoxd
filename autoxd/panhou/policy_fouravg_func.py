@@ -2,7 +2,7 @@
 import numpy as np
 import pandas as pd
 import os, pickle
-import sys,profile, datetime,time,dateutil,pyh,pyprind,warnings,charade,shutil, copy
+import sys,profile, datetime,time,dateutil,pyprind,warnings,charade,shutil, copy
 from autoxd import stock,agl,ui, myenum
 import geometry
 from autoxd.pypublish import policy_report
@@ -130,8 +130,13 @@ def _calc_fours(args):
                 last_close = closes[-1]
             else:
                 four = np.array([np.nan])
-            syl = stock.SYL(closes[-1], one.get_mgsy())
-            if syl < 0:
+            # 市盈率动态直接使用同花顺概要口径；旧逻辑用 get_mgsy 重算，
+            # 遇到历史业绩预告时会把 EPS 算成 0.03 导致市盈率变成几千。
+            try:
+                syl = float(row.get('市盈率动态', 10**4))
+            except Exception:
+                syl = 10**4
+            if not np.isfinite(syl) or syl <= 0:
                 syl = 10**4
             
             #peg, 
@@ -202,6 +207,23 @@ class WatchFours:
             #忽略之前失败运行缓存的空结果
             if d == agl.CurDay() and len(df) > 0 and 'name' in df.columns:
                 print('use local four cache')
+                # 缓存里的概要字段可能是旧的截断/重算异常值，按当前 huge_dict 刷新
+                try:
+                    latest = self.ths.getDf(0)
+                    codes_key = latest['code'].astype(str).str.zfill(6)
+                    df = df.copy()
+                    cache_codes = df['code'].astype(str).str.zfill(6)
+                    for col in ('概念贴合度排名', '市盈率动态'):
+                        if col not in latest.columns:
+                            continue
+                        mapping = dict(zip(codes_key, latest[col]))
+                        refreshed = cache_codes.map(mapping)
+                        if col in df.columns:
+                            df[col] = refreshed.fillna(df[col])
+                        else:
+                            df[col] = refreshed
+                except Exception:
+                    pass
                 return df
         n_rows = len(df)
         cpu_num = _get_worker_num()
@@ -239,7 +261,7 @@ class WatchFours:
         df.loc[:,'sort'] = df['four']/df['市盈率动态']
         df = df.sort_index(by=['sort'])
         #df = df.sort_index(by=['four'])
-        df = df.head(50)
+        df = df.head(30)
         return df
     def getDf(self):
         """获取four计算后的df

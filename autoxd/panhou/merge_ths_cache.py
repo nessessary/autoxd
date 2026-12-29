@@ -59,15 +59,21 @@ def normalize(d):
         cols = [c for c in RANK_COLS if c in df.columns]
         if cols:
             d['概要'] = df.drop(columns=cols)
-        # 旧缓存概要里没有概念字段，用同花顺概念表补全，保证报告能显示概念
-        if '概念贴合度排名' not in d['概要'].columns:
-            cdf = d.get('概念')
-            vals = []
-            if isinstance(cdf, pd.DataFrame) and '概念' in cdf.columns:
-                for x in cdf['概念'].tolist():
-                    s = str(x).strip()
-                    if s and s not in ('nan', 'None') and s not in vals:
-                        vals.append(s)
+        # 概要里的概念字段可能被同花顺截断成“...”，与同花顺完整概念表合并去重后输出
+        cdf = d.get('概念')
+        vals = []
+        if '概念贴合度排名' in d['概要'].columns and len(d['概要']) > 0:
+            old = str(d['概要']['概念贴合度排名'].iloc[0])
+            for part in old.replace('…', '，').split('，'):
+                s = part.strip()
+                if s and '...' not in s and s not in ('nan', 'None') and s not in vals:
+                    vals.append(s)
+        if isinstance(cdf, pd.DataFrame) and '概念' in cdf.columns and len(cdf) > 0:
+            for x in cdf['概念'].tolist():
+                s = str(x).strip()
+                if s and s not in ('nan', 'None') and s not in vals:
+                    vals.append(s)
+        if vals or '概念贴合度排名' not in d['概要'].columns:
             d['概要'] = d['概要'].copy()
             d['概要']['概念贴合度排名'] = '，'.join(vals)
     if '预测明细' not in d:
